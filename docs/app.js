@@ -8,12 +8,13 @@ const sb = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseChavePublic
 });
 
 const UFS = ['BR','AC','AL','AP','AM','BA','CE','DF','ES','GO','MA','MT','MS','MG','PA','PB','PR','PE','PI','RJ','RN','RS','RO','RR','SC','SP','SE','TO'];
-const CATEGORIAS = ['Cursos gratuitos','Cursos','Vagas e seleções','Editais e licitações','Eventos','Notícias','Outros'];
-const PACOTE_SENAC = [['BR','SENAC Nacional','https://www.senac.br/'],['AC','SENAC Acre','https://www.ac.senac.br/'],['AL','SENAC Alagoas','https://www.al.senac.br/'],['AP','SENAC Amapá','https://www.ap.senac.br/'],['AM','SENAC Amazonas','https://am.senac.br/'],['BA','SENAC Bahia','https://www.ba.senac.br/'],['CE','SENAC Ceará','https://www.ce.senac.br/'],['DF','SENAC Distrito Federal','https://www.df.senac.br/'],['ES','SENAC Espírito Santo','https://es.senac.br/'],['GO','SENAC Goiás','https://www.go.senac.br/'],['MA','SENAC Maranhão','https://www.ma.senac.br/'],['MT','SENAC Mato Grosso','https://www.mt.senac.br/'],['MS','SENAC Mato Grosso do Sul','https://www.ms.senac.br/'],['MG','SENAC Minas Gerais','https://www.mg.senac.br/'],['PA','SENAC Pará','https://www.pa.senac.br/'],['PB','SENAC Paraíba','https://www.pb.senac.br/'],['PR','SENAC Paraná','https://www.pr.senac.br/'],['PE','SENAC Pernambuco','https://www.pe.senac.br/'],['PI','SENAC Piauí','https://www.pi.senac.br/'],['RJ','SENAC Rio de Janeiro','https://www.rj.senac.br/'],['RN','SENAC Rio Grande do Norte','https://www2.rn.senac.br/'],['RS','SENAC Rio Grande do Sul','https://www.senacrs.com.br/'],['RO','SENAC Rondônia','https://www.ro.senac.br/'],['RR','SENAC Roraima','https://www.rr.senac.br/'],['SC','SENAC Santa Catarina','https://portal.sc.senac.br/'],['SP','SENAC São Paulo','https://www.sp.senac.br/'],['SE','SENAC Sergipe','https://www.se.senac.br/'],['SE','SENAC Sergipe – Cursos gratuitos (PSG)','https://psg.se.senac.br/'],['TO','SENAC Tocantins','https://to.senac.br/']];
+const CATEGORIAS = ['Cursos gratuitos','Cursos','Vagas e seleções','Concursos','Editais e licitações','Eventos','Notícias','Política','Polícia e segurança','Saúde','Educação','Cultura e entretenimento','Esportes','Economia','Outros'];
+const PACOTE_SENAC = [['BR','SENAC Nacional','https://www.senac.br/'],['AC','SENAC Acre','https://portal.ac.senac.br/'],['AL','SENAC Alagoas','https://www.al.senac.br/'],['AP','SENAC Amapá','https://www.ap.senac.br/'],['AM','SENAC Amazonas','https://am.senac.br/'],['BA','SENAC Bahia','https://www.ba.senac.br/'],['CE','SENAC Ceará','https://www.ce.senac.br/'],['DF','SENAC Distrito Federal','https://www.df.senac.br/'],['ES','SENAC Espírito Santo','https://es.senac.br/'],['GO','SENAC Goiás','https://www.go.senac.br/'],['MA','SENAC Maranhão','https://www.ma.senac.br/'],['MT','SENAC Mato Grosso','https://www.mt.senac.br/'],['MS','SENAC Mato Grosso do Sul','https://www.ms.senac.br/'],['MG','SENAC Minas Gerais','https://www.mg.senac.br/'],['PA','SENAC Pará','https://www.pa.senac.br/'],['PB','SENAC Paraíba','https://www.pb.senac.br/'],['PR','SENAC Paraná','https://www.pr.senac.br/'],['PE','SENAC Pernambuco','https://www.pe.senac.br/'],['PI','SENAC Piauí','https://www.pi.senac.br/'],['RJ','SENAC Rio de Janeiro','https://www.rj.senac.br/'],['RN','SENAC Rio Grande do Norte','https://www2.rn.senac.br/'],['RS','SENAC Rio Grande do Sul','https://www.senacrs.com.br/'],['RO','SENAC Rondônia','https://www.ro.senac.br/'],['RR','SENAC Roraima','https://www.rr.senac.br/'],['SC','SENAC Santa Catarina','https://portal.sc.senac.br/'],['SP','SENAC São Paulo','https://www.sp.senac.br/'],['SE','SENAC Sergipe','https://www.se.senac.br/'],['SE','SENAC Sergipe – Cursos gratuitos (PSG)','https://psg.se.senac.br/'],['TO','SENAC Tocantins','https://to.senac.br/']];
 
 const E = {
   usuario: null, admin: false, gestorDe: new Set(), acessos: [],
   bases: [], fontes: [], usuarios: [], pagina: 0, porPagina: 50,
+  v3: false, instituicoes: [], sugestoes: [],   // v3 = banco com instituições e seções (arquivo 03)
 };
 
 // ---------- utilidades ----------
@@ -134,6 +135,10 @@ async function iniciarDeVerdade() {
   opcoes('n-uf', UFS.map(u => [u, u]), 'Todos os estados');
   opcoes('n-cat', CATEGORIAS.map(c => [c, c]), 'Todas as categorias');
   opcoes('df-uf', UFS.map(u => [u, u]));
+  const lista = (id, valores) => $(id).replaceChildren(...valores.map(v => el('option', { value: v })));
+  lista('lista-segmentos', SEGMENTOS); lista('lista-categorias', CATEGORIAS);
+  E.v3 = !(await sb.from('instituicoes').select('id').limit(1)).error;
+  document.querySelectorAll('[data-v3]').forEach(x => x.hidden = !E.v3);
   mostrarTela('tela-app');
   await carregarFontes();
   carregarNovidades(true);
@@ -143,32 +148,38 @@ async function iniciarDeVerdade() {
 async function carregarBases() {
   try { E.bases = await q(sb.from('bases').select('*').order('nome')) || []; } catch (e) { E.bases = []; aviso(traduzErro(e), true); }
   const lista = E.bases.map(b => [b.id, b.nome + (b.ativa ? '' : ' (desativada)')]);
-  opcoes('n-base', lista, 'Todas as bases'); opcoes('f-base', lista, 'Todas as bases'); opcoes('u-base', lista, 'Todas as bases');
-  $('n-base').hidden = E.bases.length < 2; $('f-base').hidden = E.bases.length < 2;
+  opcoes('n-base', lista, 'Todas as bases'); opcoes('f-base', lista, 'Todas as bases'); opcoes('u-base', lista, 'Todas as bases'); opcoes('r-base', lista, 'Todas as bases');
+  $('n-base').hidden = E.bases.length < 2; $('f-base').hidden = E.bases.length < 2; $('r-base').hidden = E.bases.length < 2;
   opcoes('p-base', E.bases.filter(b => b.ativa).map(b => [b.id, b.nome]));
 }
 
 // ---------- abas ----------
 document.querySelectorAll('#abas button').forEach(b => b.onclick = () => {
   document.querySelectorAll('#abas button').forEach(x => x.classList.toggle('ativa', x === b));
-  ['novidades', 'fontes', 'bases', 'usuarios', 'config'].forEach(a => $('aba-' + a).hidden = a !== b.dataset.aba);
+  ['novidades', 'fontes', 'relatorios', 'bases', 'usuarios', 'config'].forEach(a => $('aba-' + a).hidden = a !== b.dataset.aba);
   $('pesquisa').hidden = !PESQ.disponivel || !['novidades', 'fontes'].includes(b.dataset.aba);
-  ({ novidades: () => carregarNovidades(true), fontes: carregarFontes, bases: carregarBasesAba, usuarios: carregarUsuarios, config: carregarConfig })[b.dataset.aba]();
+  ({ novidades: () => carregarNovidades(true), fontes: carregarFontes, relatorios: carregarRelatorios, bases: carregarBasesAba, usuarios: carregarUsuarios, config: carregarConfig })[b.dataset.aba]();
 });
 
 // ---------- novidades ----------
 let tBusca;
-['n-base', 'n-uf', 'n-cat', 'n-periodo', 'n-base-inicial'].forEach(id => $(id).addEventListener('change', () => carregarNovidades(true)));
+['n-base', 'n-inst', 'n-uf', 'n-cat', 'n-periodo', 'n-base-inicial'].forEach(id => $(id).addEventListener('change', () => carregarNovidades(true)));
 $('n-busca').addEventListener('input', () => { clearTimeout(tBusca); tBusca = setTimeout(() => carregarNovidades(true), 350); });
 $('n-mais').onclick = () => carregarNovidades(false);
 
 async function carregarNovidades(doZero) {
   if (doZero) { E.pagina = 0; $('n-lista').replaceChildren(el('p', { className: 'vazio', textContent: 'Carregando…' })); }
-  let consulta = sb.from('itens').select('id,titulo,url,resumo,categoria,uf,publicado_em,visto_em,base_inicial,base_id,fontes(nome)', { count: 'exact' })
+  const campos = 'id,titulo,url,resumo,categoria,uf,publicado_em,visto_em,base_inicial,base_id,fonte_id,' + (E.v3 ? 'fontes(nome,secao,instituicao_id)' : 'fontes(nome)');
+  let consulta = sb.from('itens').select(campos, { count: 'exact' })
     .order('visto_em', { ascending: false }).order('id', { ascending: false })
     .range(E.pagina * E.porPagina, E.pagina * E.porPagina + E.porPagina - 1);
   const base = $('n-base').value, uf = $('n-uf').value, cat = $('n-cat').value, dias = +$('n-periodo').value, busca = $('n-busca').value.trim();
   if (base) consulta = consulta.eq('base_id', base);
+  const inst = E.v3 ? $('n-inst').value : '';
+  if (inst) {
+    const ids = E.fontes.filter(f => f.instituicao_id === inst).map(f => f.id);
+    consulta = consulta.in('fonte_id', ids.length ? ids : ['00000000-0000-0000-0000-000000000000']);
+  }
   if (uf) consulta = consulta.eq('uf', uf);
   if (cat) consulta = consulta.eq('categoria', cat);
   if (dias) consulta = consulta.gte('visto_em', new Date(Date.now() - dias * 864e5).toISOString());
@@ -182,10 +193,11 @@ async function carregarNovidades(doZero) {
     let novos24 = 0;
     try { novos24 = (await q(sb.from('itens').select('id', { count: 'exact', head: true }).eq('base_inicial', false).gte('visto_em', new Date(Date.now() - 864e5).toISOString()))).count || 0; } catch { /* sem contagem */ }
     const ok = E.fontes.filter(f => f.ativa && f.situacao === 'ok').length, ativas = E.fontes.filter(f => f.ativa).length;
+    const vazias = E.fontes.filter(f => f.ativa && f.situacao === 'vazia').length;
     $('n-resumo').replaceChildren(
       el('div', {}, el('b', { textContent: total }), el('span', { textContent: 'itens neste filtro' })),
       el('div', {}, el('b', { textContent: novos24 }), el('span', { textContent: 'novidades nas últimas 24h' })),
-      el('div', {}, el('b', { textContent: ativas ? `${ok}/${ativas}` : '—' }), el('span', { textContent: 'fontes funcionando' })));
+      el('div', {}, el('b', { textContent: ativas ? `${ok}/${ativas}` : '—' }), el('span', { textContent: (E.v3 ? 'seções com conteúdo' : 'fontes funcionando') + (vazias ? ` · ${vazias} vazia(s)` : '') })));
     if (!itens.length) $('n-lista').append(el('p', { className: 'vazio', textContent: E.fontes.length ? 'Nada encontrado com esses filtros. Tente "Tudo" no período ou marque "Incluir itens da 1ª leitura".' : 'Ainda não há fontes cadastradas.' }));
   }
   itens.forEach(i => $('n-lista').append(el('div', { className: 'item' },
@@ -196,34 +208,284 @@ async function carregarNovidades(doZero) {
       el('span', { className: 'etq', textContent: i.categoria }),
       i.base_inicial ? null : el('span', { className: 'etq novo', textContent: 'novo' }),
       E.bases.length > 1 ? el('span', { textContent: nomeBase(i.base_id) + ' ·' }) : null,
-      el('span', { textContent: i.fontes?.nome || '' }),
+      el('span', { textContent: i.fontes?.instituicao_id ? `${nomeInstituicao(i.fontes.instituicao_id)} · ${i.fontes.secao || i.fontes.nome}` : (i.fontes?.nome || '') }),
       el('span', { textContent: '· encontrado em ' + quando(i.visto_em) }),
       i.publicado_em ? el('span', { textContent: '· publicado em ' + quando(i.publicado_em) }) : null))));
   E.pagina++;
   $('n-mais').hidden = E.pagina * E.porPagina >= total;
 }
 
-// ---------- fontes ----------
+// ---------- instituições e seções (aba Fontes) ----------
+// Base → Instituição → Seções. Cada seção é uma "fonte": uma página do site.
+const SEGMENTOS = ['Educação', 'Notícias', 'Política', 'Polícia e segurança', 'Cursos e concursos', 'Cultura e entretenimento',
+  'Prefeituras e órgãos públicos', 'Câmaras municipais', 'Comércio e serviços', 'Saúde', 'Outros'];
+const ROTULO_SIT = { ok: ['OK', 'ok'], vazia: ['Vazia', 'aviso'], parcial: ['Parcial', 'aviso'], erro: ['Erro', 'erro'] };
+const ROTULO_LEITURA = { rss: 'via RSS', links: 'via links da página', js: 'via navegador (JavaScript)', pdf: 'documento PDF' };
+const DICA_SIT = {
+  ok: 'Encontrou conteúdo e gravou.',
+  vazia: 'A página abriu, mas nenhum item foi reconhecido.',
+  parcial: 'Encontrou conteúdo, mas parte não pôde ser gravada.',
+  erro: 'Não foi possível ler a página.',
+};
 ['f-busca', 'f-base', 'f-sit'].forEach(id => $(id).addEventListener('input', desenharFontes));
+const podeEditar = baseId => E.admin || E.gestorDe.has(baseId);
+function basesEditaveis() { return E.bases.filter(b => podeEditar(b.id)); }
+const nomeInstituicao = id => (E.instituicoes.find(i => i.id === id) || {}).nome || '';
+const nomeSecao = f => f.secao || f.nome;
+
 async function carregarFontes() {
   try { E.fontes = await q(sb.from('fontes').select('*').order('nome')) || []; } catch (e) { aviso(traduzErro(e), true); }
+  if (E.v3) {
+    try {
+      const [insts, sugs] = await Promise.all([
+        q(sb.from('instituicoes').select('*').order('nome')),
+        q(sb.from('sugestoes_secoes').select('*').eq('status', 'pendente').order('criado_em')),
+      ]);
+      E.instituicoes = insts || []; E.sugestoes = sugs || [];
+    } catch (e) { aviso(traduzErro(e), true); }
+  }
   desenharFontes();
+  atualizarInstituicoesPesquisa();
+  atualizarFiltroInstituicao();
 }
-const podeEditar = baseId => E.admin || E.gestorDe.has(baseId);
+
+function situacaoFonte(f) {
+  if (!f.ativa) return ['Pausada', 'cinza'];
+  if (!f.ultima_verificacao) return ['Aguardando 1ª leitura', 'aviso'];
+  return ROTULO_SIT[f.situacao] || ['Erro', 'erro'];
+}
+function passaFiltro(f, busca, sit) {
+  const bateSit = !sit || (sit === 'pausada' ? !f.ativa : sit === 'nunca' ? f.ativa && !f.ultima_verificacao : f.ativa && f.situacao === sit);
+  const bateBusca = !busca || `${f.nome} ${f.secao || ''} ${f.url}`.toLowerCase().includes(busca);
+  return bateSit && bateBusca;
+}
+
 function desenharFontes() {
+  $('f-legado').hidden = E.v3; $('f-grupos').hidden = !E.v3;
+  $('f-nova-inst').hidden = !E.v3;
+  if (!E.v3) { desenharFontesLegado(); return; }
+  const busca = $('f-busca').value.toLowerCase().trim(), base = $('f-base').value, sit = $('f-sit').value;
+  const alvo = $('f-grupos'); alvo.replaceChildren();
+  const grupos = E.instituicoes.filter(i => !base || i.base_id === base).map(i => ({ inst: i, secoes: E.fontes.filter(f => f.instituicao_id === i.id) }));
+  const soltas = E.fontes.filter(f => !f.instituicao_id && (!base || f.base_id === base));
+  if (soltas.length) grupos.push({ inst: { id: null, nome: 'Sem instituição', base_id: soltas[0].base_id, ativa: true, segmento: '' }, secoes: soltas });
+  let mostrados = 0;
+  for (const { inst, secoes } of grupos) {
+    const instBate = busca && inst.nome.toLowerCase().includes(busca);
+    const visiveis = instBate && !sit ? secoes : secoes.filter(f => passaFiltro(f, instBate ? '' : busca, sit));
+    if (!visiveis.length && !(instBate && !sit) && (busca || sit)) continue;
+    mostrados++;
+    alvo.append(cartaoInstituicao(inst, visiveis, secoes));
+  }
+  if (!mostrados) alvo.append(el('p', { className: 'vazio', textContent: E.instituicoes.length ? 'Nada com esse filtro.' : 'Nenhuma instituição cadastrada. Comece com "+ Instituição" ou "+ Pacote SENAC".' }));
+}
+
+function cartaoInstituicao(inst, secoes, todas) {
+  const edita = podeEditar(inst.base_id);
+  const conta = s => todas.filter(f => f.ativa && f.ultima_verificacao && f.situacao === s).length;
+  const ativas = todas.filter(f => f.ativa).length;
+  const resumo = [`${todas.length} seção(ões)`, `${conta('ok')} OK`];
+  if (conta('vazia')) resumo.push(`${conta('vazia')} vazia(s)`);
+  if (conta('erro') + conta('parcial')) resumo.push(`${conta('erro') + conta('parcial')} com erro`);
+  if (todas.length - ativas) resumo.push(`${todas.length - ativas} pausada(s)`);
+  const sugs = inst.id ? E.sugestoes.filter(s => s.instituicao_id === inst.id) : [];
+  return el('section', { className: 'inst' + (inst.ativa ? '' : ' pausada') },
+    el('div', { className: 'inst-topo' },
+      el('div', {},
+        el('h3', { textContent: inst.nome }),
+        el('div', { className: 'meta' },
+          inst.segmento ? el('span', { className: 'etq', textContent: inst.segmento }) : null,
+          inst.uf ? el('span', { className: 'etq cinza', textContent: inst.uf }) : null,
+          E.bases.length > 1 ? el('span', { className: 'etq cinza', textContent: nomeBase(inst.base_id) }) : null,
+          inst.ativa ? null : el('span', { className: 'etq aviso', textContent: 'Instituição pausada' }),
+          inst.site ? el('a', { href: inst.site, target: '_blank', rel: 'noopener noreferrer', className: 'sub', textContent: inst.site }) : null),
+        el('div', { className: 'sub', textContent: resumo.join(' · ') })),
+      inst.id ? el('div', { className: 'acoes' },
+        el('button', { className: 'btn peq prim', textContent: 'Pesquisar', disabled: !inst.ativa || !ativas, title: 'Pesquisar agora todas as seções desta instituição', on: { click: () => pedirPesquisa({ base: inst.base_id, instituicao: inst.id }) } }),
+        edita ? el('button', { className: 'btn peq', textContent: '+ Seção', on: { click: () => abrirFonte(null, inst) } }) : null,
+        edita ? el('button', { className: 'btn peq', textContent: 'Descobrir seções', title: 'O robô visita o site e sugere seções', on: { click: () => pedirPesquisa({ base: inst.base_id, instituicao: inst.id, modo: 'descoberta' }) } }) : null,
+        edita ? el('button', { className: 'btn peq', textContent: 'Editar', on: { click: () => abrirInstituicao(inst) } }) : null,
+        edita ? el('button', { className: 'btn peq', textContent: inst.ativa ? 'Pausar' : 'Ativar', on: { click: () => salvarInstituicao(inst, { ativa: !inst.ativa }) } }) : null,
+        edita ? el('button', { className: 'btn peq perigo', textContent: 'Excluir', on: { click: () => excluirInstituicao(inst, todas) } }) : null) : null),
+    edita && sugs.length ? caixaSugestoes(inst, sugs) : null,
+    secoes.length ? el('div', { className: 'tabela' }, el('table', {},
+      el('thead', {}, el('tr', {}, ...['Seção', 'Categoria', 'Situação', 'Itens', 'Última leitura', ''].map((t, i) => el('th', { textContent: t, className: [3, 4].includes(i) ? 'cel-esconde' : '' })))),
+      el('tbody', {}, secoes.map(linhaSecao)))) : el('p', { className: 'sub', style: 'margin:8px 0 0', textContent: todas.length ? 'Nenhuma seção com esse filtro.' : 'Nenhuma seção ainda. Use "+ Seção" ou "Descobrir seções".' }));
+}
+
+function linhaSecao(f) {
+  const [txt, cls] = situacaoFonte(f);
+  const edita = podeEditar(f.base_id);
+  const avancado = [];
+  const cfg = f.config || {};
+  if (cfg.max_paginas > 1) avancado.push(`até ${cfg.max_paginas} páginas`);
+  if (cfg.incluir) avancado.push(`filtro: ${cfg.incluir}`);
+  if (cfg.area) avancado.push(`área: ${cfg.area}`);
+  if (f.tipo && f.tipo !== 'auto') avancado.push({ rss: 'RSS', html: 'só links', js: 'JavaScript', pdf: 'PDF' }[f.tipo]);
+  return el('tr', {},
+    el('td', {}, el('div', { textContent: nomeSecao(f) }),
+      el('a', { href: f.url, target: '_blank', rel: 'noopener noreferrer', className: 'sub', textContent: f.url }),
+      avancado.length ? el('div', { className: 'sub', textContent: avancado.join(' · ') }) : null),
+    el('td', { textContent: f.categoria_padrao || 'automática' }),
+    el('td', {}, el('span', { className: 'etq ' + cls, textContent: txt, title: DICA_SIT[f.situacao] || '' }),
+      f.mensagem && f.ativa ? el('div', { className: 'sub', textContent: f.mensagem }) : null,
+      f.metodo ? el('div', { className: 'sub', textContent: ROTULO_LEITURA[f.metodo] || f.metodo }) : null),
+    el('td', { className: 'cel-esconde', textContent: f.encontrados != null ? `${f.encontrados} encontrados` + (f.novos ? ` · ${f.novos} novos` : '') + (f.paginas_lidas > 1 ? ` · ${f.paginas_lidas} págs.` : '') : '—' }),
+    el('td', { className: 'cel-esconde', textContent: quando(f.ultima_verificacao) }),
+    el('td', {}, edita ? el('div', { className: 'acoes' },
+      el('button', { className: 'btn peq', textContent: 'Testar', title: 'Ler só esta seção agora', on: { click: () => pedirPesquisa({ base: f.base_id, instituicao: f.instituicao_id, fonte: f.id }) } }),
+      el('button', { className: 'btn peq', textContent: 'Editar', on: { click: () => abrirFonte(f) } }),
+      el('button', { className: 'btn peq', textContent: f.ativa ? 'Pausar' : 'Ativar', on: { click: () => salvarCampoFonte(f, { ativa: !f.ativa }) } }),
+      el('button', { className: 'btn peq perigo', textContent: 'Excluir', on: { click: () => excluirFonte(f) } })) : null));
+}
+
+function caixaSugestoes(inst, sugs) {
+  return el('div', { className: 'sugestoes' },
+    el('div', { className: 'sug-topo' },
+      el('b', { textContent: `O robô encontrou ${sugs.length} possível(is) seção(ões) neste site:` }),
+      el('button', { className: 'btn peq prim', textContent: 'Adicionar todas', on: { click: () => aceitarSugestoes(inst, sugs) } })),
+    sugs.map(s => el('div', { className: 'sug' },
+      el('div', {}, el('div', { textContent: s.nome }), el('a', { href: s.url, target: '_blank', rel: 'noopener noreferrer', className: 'sub', textContent: s.url })),
+      el('span', { className: 'etq', textContent: s.categoria || 'automática' }),
+      el('div', { className: 'acoes' },
+        el('button', { className: 'btn peq', textContent: 'Adicionar', on: { click: () => aceitarSugestoes(inst, [s]) } }),
+        el('button', { className: 'btn peq', textContent: 'Ignorar', on: { click: () => ignorarSugestao(s) } })))));
+}
+async function aceitarSugestoes(inst, sugs) {
+  const existentes = new Set(E.fontes.filter(f => f.base_id === inst.base_id).map(f => f.url));
+  const novas = sugs.filter(s => !existentes.has(s.url)).map(s => ({
+    base_id: inst.base_id, instituicao_id: inst.id, nome: `${inst.nome} – ${s.nome}`, secao: s.nome,
+    uf: inst.uf || 'BR', url: s.url, tipo: 'auto', categoria_padrao: s.categoria || null, config: {},
+  }));
+  try {
+    if (novas.length) await q(sb.from('fontes').insert(novas));
+    await q(sb.from('sugestoes_secoes').update({ status: 'aceita' }).in('id', sugs.map(s => s.id)));
+    aviso(`${novas.length} seção(ões) adicionada(s). Use "Testar" para conferir cada uma.`);
+    carregarFontes();
+  } catch (e) { aviso(traduzErro(e), true); }
+}
+async function ignorarSugestao(s) {
+  try { await q(sb.from('sugestoes_secoes').update({ status: 'ignorada' }).eq('id', s.id)); carregarFontes(); } catch (e) { aviso(traduzErro(e), true); }
+}
+
+// ----- instituição: criar / editar / pausar / excluir
+let instEditando = null;
+function abrirInstituicao(inst) {
+  instEditando = inst || null;
+  opcoes('di-base', basesEditaveis().map(b => [b.id, b.nome]));
+  if (!$('di-base').options.length) { aviso('Crie uma base primeiro (aba Bases).', true); return; }
+  opcoes('di-uf', UFS.map(u => [u, u]));
+  $('di-titulo').textContent = inst ? 'Editar instituição' : 'Nova instituição';
+  $('di-base').value = inst?.base_id || $('f-base').value || $('di-base').options[0].value; $('di-base').disabled = !!inst;
+  $('di-nome').value = inst?.nome || ''; $('di-segmento').value = inst?.segmento || 'Educação';
+  $('di-uf').value = inst?.uf || 'SE'; $('di-site').value = inst?.site || ''; $('di-obs').value = inst?.observacoes || '';
+  $('di-ativa').checked = inst ? inst.ativa : true;
+  $('d-inst').showModal();
+}
+$('f-nova-inst').onclick = () => abrirInstituicao(null);
+$('form-inst').addEventListener('submit', async ev => {
+  if (ev.submitter?.value !== 'salvar') return;
+  ev.preventDefault();
+  const dados = { nome: $('di-nome').value.trim(), segmento: $('di-segmento').value.trim() || 'Outros', uf: $('di-uf').value,
+    site: $('di-site').value.trim() || null, observacoes: $('di-obs').value.trim() || null, ativa: $('di-ativa').checked };
+  try {
+    if (instEditando) await q(sb.from('instituicoes').update(dados).eq('id', instEditando.id));
+    else await q(sb.from('instituicoes').insert({ ...dados, base_id: $('di-base').value }));
+    $('d-inst').close(); aviso(instEditando ? 'Instituição salva.' : 'Instituição criada. Agora cadastre as seções ou use "Descobrir seções".'); carregarFontes();
+  } catch (e) { aviso(traduzErro(e), true); }
+});
+async function salvarInstituicao(inst, campos) { try { await q(sb.from('instituicoes').update(campos).eq('id', inst.id)); carregarFontes(); } catch (e) { aviso(traduzErro(e), true); } }
+async function excluirInstituicao(inst, secoes) {
+  const t = prompt(`ATENÇÃO: excluir "${inst.nome}" apaga também as ${secoes.length} seção(ões) e todos os itens coletados delas.\nPara só parar de pesquisar, use "Pausar".\n\nPara confirmar, digite o nome da instituição:`);
+  if (t == null) return;
+  if (t.trim() !== inst.nome) { aviso('Nome diferente. Nada foi excluído.', true); return; }
+  try { await q(sb.from('instituicoes').delete().eq('id', inst.id)); aviso('Instituição excluída.'); carregarFontes(); } catch (e) { aviso(traduzErro(e), true); }
+}
+
+// ----- seção: criar / editar / pausar / excluir
+let fonteEditando = null;
+function instituicoesDaBase(baseId) { return E.instituicoes.filter(i => i.base_id === baseId); }
+function preencherInstituicoesDialogo() {
+  const lista = instituicoesDaBase($('df-base').value).map(i => [i.id, i.nome]);
+  opcoes('df-inst', lista);
+  $('df-bloco-inst').hidden = !E.v3;
+}
+$('df-base').addEventListener('change', preencherInstituicoesDialogo);
+$('df-inst').addEventListener('change', () => { const i = E.instituicoes.find(x => x.id === $('df-inst').value); if (i && !fonteEditando) $('df-uf').value = i.uf || $('df-uf').value; });
+function abrirFonte(f, inst = null) {
+  fonteEditando = f || null;
+  opcoes('df-base', basesEditaveis().map(b => [b.id, b.nome]));
+  if (!$('df-base').options.length) { aviso('Crie uma base primeiro (aba Bases).', true); return; }
+  $('df-titulo').textContent = f ? 'Editar seção' : 'Nova seção';
+  $('df-base').value = f?.base_id || inst?.base_id || $('f-base').value || $('df-base').options[0].value;
+  $('df-base').disabled = !!(f || inst);
+  preencherInstituicoesDialogo();
+  if (E.v3 && !$('df-inst').options.length) { aviso('Cadastre primeiro a instituição ("+ Instituição").', true); return; }
+  if (E.v3) $('df-inst').value = f?.instituicao_id || inst?.id || $('df-inst').options[0].value;
+  const cfg = f?.config || {};
+  $('df-nome').value = E.v3 ? (f?.secao || f?.nome || '') : (f?.nome || '');
+  $('df-url').value = f?.url || inst?.site || ''; $('df-uf').value = f?.uf || inst?.uf || 'SE';
+  $('df-tipo').value = f?.tipo || 'auto'; $('df-cat').value = f?.categoria_padrao || '';
+  $('df-palavras').value = (f?.palavras_chave || []).join(', ');
+  $('df-incluir').value = cfg.incluir || ''; $('df-excluir').value = cfg.excluir || ''; $('df-area').value = cfg.area || '';
+  $('df-paginas').value = cfg.max_paginas || 1; $('df-padrao').value = cfg.padrao_paginacao || '';
+  $('df-obs').value = f?.observacoes || ''; $('df-ativa').checked = f ? f.ativa : true;
+  $('df-avancado').open = !!(cfg.incluir || cfg.excluir || cfg.area || cfg.max_paginas > 1 || cfg.padrao_paginacao || (f?.palavras_chave || []).length);
+  document.querySelectorAll('#form-fonte [data-v3]').forEach(x => x.hidden = !E.v3);
+  $('d-fonte').showModal();
+}
+$('f-nova').onclick = () => abrirFonte(null);
+$('form-fonte').addEventListener('submit', async ev => {
+  if (ev.submitter?.value !== 'salvar') return;
+  ev.preventDefault();
+  const secao = $('df-nome').value.trim();
+  const dados = {
+    base_id: $('df-base').value, url: $('df-url').value.trim(), uf: $('df-uf').value,
+    tipo: $('df-tipo').value, palavras_chave: $('df-palavras').value.split(',').map(s => s.trim()).filter(Boolean),
+    observacoes: $('df-obs').value.trim() || null, ativa: $('df-ativa').checked, nome: secao,
+  };
+  if (E.v3) {
+    const inst = E.instituicoes.find(i => i.id === $('df-inst').value);
+    const config = {};
+    if ($('df-incluir').value.trim()) config.incluir = $('df-incluir').value.trim();
+    if ($('df-excluir').value.trim()) config.excluir = $('df-excluir').value.trim();
+    if ($('df-area').value.trim()) config.area = $('df-area').value.trim();
+    const pags = Math.max(1, Math.min(10, parseInt($('df-paginas').value, 10) || 1));
+    if (pags > 1) config.max_paginas = pags;
+    if ($('df-padrao').value.trim()) config.padrao_paginacao = $('df-padrao').value.trim();
+    Object.assign(dados, { instituicao_id: inst?.id || null, secao, nome: inst ? `${inst.nome} – ${secao}` : secao,
+      categoria_padrao: $('df-cat').value.trim() || null, config });
+  } else if (!['auto', 'rss', 'html'].includes(dados.tipo)) {
+    aviso('Este tipo de leitura precisa da atualização do banco (arquivo 03).', true); return;
+  }
+  try {
+    if (fonteEditando) {
+      if (fonteEditando.url !== dados.url) Object.assign(dados, { feed_descoberto: null });
+      await q(sb.from('fontes').update(dados).eq('id', fonteEditando.id));
+    } else await q(sb.from('fontes').insert(dados));
+    $('d-fonte').close(); aviso('Seção salva. Use "Testar" para conferir agora, ou ela será lida na próxima passagem.'); carregarFontes();
+  } catch (e) { aviso(traduzErro(e), true); }
+});
+async function salvarCampoFonte(f, campos) { try { await q(sb.from('fontes').update(campos).eq('id', f.id)); carregarFontes(); } catch (e) { aviso(traduzErro(e), true); } }
+async function excluirFonte(f) {
+  if (!confirm(`Excluir a seção "${nomeSecao(f)}"?\n\nTodos os itens já coletados dela também serão apagados. Para só parar de ler, use "Pausar".`)) return;
+  try { await q(sb.from('fontes').delete().eq('id', f.id)); aviso('Seção excluída.'); carregarFontes(); } catch (e) { aviso(traduzErro(e), true); }
+}
+
+// ----- lista antiga (banco ainda sem a parte 3)
+function desenharFontesLegado() {
   const busca = $('f-busca').value.toLowerCase(), base = $('f-base').value, sit = $('f-sit').value;
-  const lista = E.fontes.filter(f => (!base || f.base_id === base) && (!busca || (f.nome + ' ' + f.url).toLowerCase().includes(busca))
-    && (!sit || (sit === 'pausada' ? !f.ativa : sit === 'nunca' ? f.ativa && !f.ultima_verificacao : f.ativa && f.situacao === sit)));
+  const lista = E.fontes.filter(f => (!base || f.base_id === base) && passaFiltro(f, busca, sit));
   const corpo = $('f-tabela'); corpo.replaceChildren();
   if (!lista.length) corpo.append(el('tr', {}, el('td', { colSpan: 7, className: 'vazio', textContent: E.fontes.length ? 'Nenhuma fonte com esse filtro.' : 'Nenhuma fonte cadastrada ainda.' })));
   lista.forEach(f => {
-    const [txt, cls] = !f.ativa ? ['Pausada', 'cinza'] : !f.ultima_verificacao ? ['Aguardando 1ª leitura', 'aviso'] : f.situacao === 'ok' ? ['OK', 'ok'] : ['Erro', 'erro'];
+    const [txt, cls] = situacaoFonte(f);
     corpo.append(el('tr', {},
       el('td', {}, el('div', { textContent: f.nome }), el('a', { href: f.url, target: '_blank', rel: 'noopener noreferrer', className: 'sub', textContent: f.url })),
       el('td', { textContent: nomeBase(f.base_id) }),
       el('td', { textContent: f.uf }),
       el('td', {}, el('span', { className: 'etq ' + cls, textContent: txt }), f.mensagem && f.ativa ? el('div', { className: 'sub', textContent: f.mensagem }) : null,
-        f.metodo ? el('div', { className: 'sub', textContent: f.metodo === 'rss' ? 'via RSS' : 'via links da página' }) : null),
+        f.metodo ? el('div', { className: 'sub', textContent: ROTULO_LEITURA[f.metodo] || f.metodo }) : null),
       el('td', { className: 'cel-esconde', textContent: f.encontrados != null ? f.encontrados + (f.novos ? ` (${f.novos} novos)` : '') : '—' }),
       el('td', { className: 'cel-esconde', textContent: quando(f.ultima_verificacao) }),
       el('td', { hidden: !(E.admin || E.gestorDe.size) }, podeEditar(f.base_id) ? el('div', { className: 'acoes' },
@@ -232,51 +494,97 @@ function desenharFontes() {
         el('button', { className: 'btn peq perigo', textContent: 'Excluir', on: { click: () => excluirFonte(f) } })) : null)));
   });
 }
-function basesEditaveis() { return E.bases.filter(b => podeEditar(b.id)); }
-let fonteEditando = null;
-function abrirFonte(f) {
-  fonteEditando = f || null;
-  opcoes('df-base', basesEditaveis().map(b => [b.id, b.nome]));
-  if (!$('df-base').options.length) { aviso('Crie uma base primeiro (aba Bases).', true); return; }
-  $('df-titulo').textContent = f ? 'Editar fonte' : 'Nova fonte';
-  $('df-base').value = f?.base_id || $('f-base').value || $('df-base').options[0].value;
-  $('df-nome').value = f?.nome || ''; $('df-url').value = f?.url || ''; $('df-uf').value = f?.uf || 'SE';
-  $('df-tipo').value = f?.tipo || 'auto'; $('df-palavras').value = (f?.palavras_chave || []).join(', ');
-  $('df-obs').value = f?.observacoes || ''; $('df-ativa').checked = f ? f.ativa : true;
-  $('d-fonte').showModal();
-}
-$('f-nova').onclick = () => abrirFonte(null);
-$('form-fonte').addEventListener('submit', async ev => {
-  if (ev.submitter?.value !== 'salvar') return;
-  ev.preventDefault();
-  const dados = {
-    base_id: $('df-base').value, nome: $('df-nome').value.trim(), url: $('df-url').value.trim(), uf: $('df-uf').value,
-    tipo: $('df-tipo').value, palavras_chave: $('df-palavras').value.split(',').map(s => s.trim()).filter(Boolean),
-    observacoes: $('df-obs').value.trim() || null, ativa: $('df-ativa').checked,
-  };
-  try {
-    if (fonteEditando) {
-      if (fonteEditando.url !== dados.url) Object.assign(dados, { feed_descoberto: null });
-      await q(sb.from('fontes').update(dados).eq('id', fonteEditando.id));
-    } else await q(sb.from('fontes').insert(dados));
-    $('d-fonte').close(); aviso('Fonte salva. Será lida na próxima passagem do robô.'); carregarFontes();
-  } catch (e) { aviso(traduzErro(e), true); }
-});
-async function salvarCampoFonte(f, campos) { try { await q(sb.from('fontes').update(campos).eq('id', f.id)); carregarFontes(); } catch (e) { aviso(traduzErro(e), true); } }
-async function excluirFonte(f) {
-  if (!confirm(`Excluir a fonte "${f.nome}"?\n\nTodos os itens já coletados dela também serão apagados. Para só parar de ler, use "Pausar".`)) return;
-  try { await q(sb.from('fontes').delete().eq('id', f.id)); aviso('Fonte excluída.'); carregarFontes(); } catch (e) { aviso(traduzErro(e), true); }
-}
+
+// ----- pacote SENAC (Nacional + 27 estados), já no formato instituição → seção
 $('f-pacote').onclick = async () => {
   if (!E.bases.length) { aviso('Crie a base do SENAC primeiro (aba Bases).', true); return; }
   const escolhida = $('f-base').value ? E.bases.find(b => b.id === $('f-base').value) : (E.bases.find(b => /senac/i.test(b.nome)) || null);
   if (!escolhida) { aviso('Escolha a base no filtro "Bases" acima e clique de novo.', true); return; }
   if (!confirm(`Adicionar as ${PACOTE_SENAC.length} fontes do SENAC (Nacional + estados) na base "${escolhida.nome}"?\nAs que já existirem serão ignoradas.`)) return;
   const existentes = new Set(E.fontes.filter(f => f.base_id === escolhida.id).map(f => f.url));
-  const novas = PACOTE_SENAC.filter(p => !existentes.has(p[2])).map(([uf, nome, url]) => ({ base_id: escolhida.id, uf, nome, url }));
-  if (!novas.length) { aviso('Todas já estavam cadastradas.'); return; }
-  try { await q(sb.from('fontes').insert(novas)); aviso(`${novas.length} fontes adicionadas.`); carregarFontes(); } catch (e) { aviso(traduzErro(e), true); }
+  try {
+    if (!E.v3) {
+      const novas = PACOTE_SENAC.filter(p => !existentes.has(p[2])).map(([uf, nome, url]) => ({ base_id: escolhida.id, uf, nome, url }));
+      if (novas.length) await q(sb.from('fontes').insert(novas));
+      aviso(novas.length ? `${novas.length} fontes adicionadas.` : 'Todas já estavam cadastradas.'); carregarFontes(); return;
+    }
+    const nomeInst = n => n.split(' – ')[0];
+    const jaInst = new Map(instituicoesDaBase(escolhida.id).map(i => [i.nome, i]));
+    const criar = [...new Map(PACOTE_SENAC.filter(p => !jaInst.has(nomeInst(p[1]))).map(([uf, nome, url]) => [nomeInst(nome),
+      { base_id: escolhida.id, nome: nomeInst(nome), segmento: 'Educação', uf, site: url.replace(/^(https?:\/\/[^/]+).*$/, '$1/') }])).values()];
+    if (criar.length) await q(sb.from('instituicoes').insert(criar));
+    const insts = await q(sb.from('instituicoes').select('*').eq('base_id', escolhida.id));
+    const porNome = new Map(insts.map(i => [i.nome, i]));
+    const novas = PACOTE_SENAC.filter(p => !existentes.has(p[2])).map(([uf, nome, url]) => {
+      const inst = porNome.get(nomeInst(nome));
+      const secao = nome.includes(' – ') ? nome.split(' – ').slice(1).join(' – ') : 'Página inicial';
+      return { base_id: escolhida.id, instituicao_id: inst?.id || null, uf, nome, secao, url,
+        categoria_padrao: /PSG|gratuit/i.test(secao) ? 'Cursos gratuitos' : null, config: {} };
+    });
+    if (novas.length) await q(sb.from('fontes').insert(novas));
+    aviso(`${criar.length} instituição(ões) e ${novas.length} seção(ões) adicionadas.`); carregarFontes();
+  } catch (e) { aviso(traduzErro(e), true); }
 };
+
+// ---------- relatórios ----------
+['r-base', 'r-tipo'].forEach(id => $(id).addEventListener('change', carregarRelatorios));
+const ROTULO_COLETA = c => c.modo === 'descoberta' ? 'Descobrir seções' : c.origem === 'automatica' ? 'Automática' : c.fonte_id ? 'Teste de seção' : 'Pelo painel';
+function escopoColeta(c) {
+  if (c.fonte_id) { const f = E.fontes.find(x => x.id === c.fonte_id); return f ? `${nomeInstituicao(f.instituicao_id) || nomeBase(f.base_id)} · ${nomeSecao(f)}` : 'seção excluída'; }
+  if (c.instituicao_id) return nomeInstituicao(c.instituicao_id) || 'instituição excluída';
+  return c.base_id ? nomeBase(c.base_id) : 'Todas as bases';
+}
+async function carregarRelatorios() {
+  const alvo = $('r-lista');
+  if (!E.v3) { alvo.replaceChildren(el('p', { className: 'vazio', textContent: 'Os relatórios por página aparecem depois que o administrador rodar o arquivo supabase/03-instituicoes-e-secoes.sql.' })); return; }
+  alvo.replaceChildren(el('p', { className: 'vazio', textContent: 'Carregando…' }));
+  let c = sb.from('coletas').select('*').order('criado_em', { ascending: false }).limit(40);
+  const base = $('r-base').value, tipo = $('r-tipo').value;
+  if (base) c = c.or(`base_id.eq.${base},base_id.is.null`);
+  if (tipo === 'automatica') c = c.eq('origem', 'automatica');
+  if (tipo === 'manual') c = c.eq('origem', 'manual').eq('modo', 'coleta');
+  if (tipo === 'descoberta') c = c.eq('modo', 'descoberta');
+  let lista;
+  try { lista = await q(c) || []; } catch (e) { alvo.replaceChildren(el('p', { className: 'vazio', textContent: traduzErro(e) })); return; }
+  if (!lista.length) { alvo.replaceChildren(el('p', { className: 'vazio', textContent: 'Nenhuma pesquisa registrada ainda.' })); return; }
+  const corpo = el('tbody');
+  lista.forEach(c => {
+    const dur = c.iniciado_em && c.concluido_em ? Math.max(1, Math.round((new Date(c.concluido_em) - new Date(c.iniciado_em)) / 1000)) : null;
+    const [st, cls] = { concluida: ['Concluída', 'ok'], erro: ['Erro', 'erro'], executando: ['Trabalhando', 'aviso'], pendente: ['Aguardando', 'aviso'] }[c.status] || [c.status, 'cinza'];
+    const detalhe = el('tr', { hidden: true }, el('td', { colSpan: 6 }, el('div', { className: 'sub', textContent: 'Carregando…' })));
+    const botao = c.modo === 'descoberta' ? null : el('button', { className: 'btn peq', textContent: 'Ver páginas', on: { click: () => alternarDetalhe(c, detalhe, botao) } });
+    corpo.append(el('tr', {},
+      el('td', { textContent: quando(c.criado_em) }),
+      el('td', {}, el('div', { textContent: ROTULO_COLETA(c) }), el('div', { className: 'sub', textContent: escopoColeta(c) })),
+      el('td', {}, el('span', { className: 'etq ' + cls, textContent: st })),
+      el('td', {}, el('div', { textContent: c.modo === 'descoberta' ? `${c.novos ?? 0} sugestão(ões)` : `${c.novos ?? 0} novidade(s)` }),
+        el('div', { className: 'sub', textContent: c.mensagem || '' })),
+      el('td', { className: 'cel-esconde', textContent: dur ? (dur >= 60 ? `${Math.floor(dur / 60)} min ${dur % 60} s` : `${dur} s`) : '—' }),
+      el('td', {}, botao, E.admin && c.execucao_url ? el('a', { href: c.execucao_url, target: '_blank', rel: 'noopener noreferrer', className: 'sub', style: 'display:block;margin-top:4px', textContent: 'GitHub' }) : null)));
+    corpo.append(detalhe);
+  });
+  alvo.replaceChildren(el('div', { className: 'tabela' }, el('table', {},
+    el('thead', {}, el('tr', {}, ...['Quando', 'Pesquisa', 'Situação', 'Resultado', 'Duração', ''].map((t, i) => el('th', { textContent: t, className: i === 4 ? 'cel-esconde' : '' })))), corpo)));
+}
+async function alternarDetalhe(c, linha, botao) {
+  linha.hidden = !linha.hidden;
+  botao.textContent = linha.hidden ? 'Ver páginas' : 'Fechar';
+  if (linha.hidden || linha.dataset.carregado) return;
+  try {
+    const rows = await q(sb.from('coletas_fontes').select('*').eq('coleta_id', c.id).order('instituicao').order('secao')) || [];
+    linha.dataset.carregado = '1';
+    linha.firstChild.replaceChildren(rows.length ? el('table', { className: 'relatorio' },
+      el('thead', {}, el('tr', {}, ...['Instituição', 'Seção', 'Situação', 'Páginas', 'Encontrados', 'Novidades', 'Repetidos', 'Observação'].map(t => el('th', { textContent: t })))),
+      el('tbody', {}, rows.map(r => el('tr', {},
+        el('td', { textContent: r.instituicao || '' }),
+        el('td', {}, el('div', { textContent: r.secao || '' }), r.url ? el('a', { href: r.url, target: '_blank', rel: 'noopener noreferrer', className: 'sub', textContent: r.url }) : null),
+        el('td', {}, el('span', { className: 'etq ' + (ROTULO_SIT[r.situacao] || ['', 'cinza'])[1], textContent: (ROTULO_SIT[r.situacao] || [r.situacao])[0] }),
+          r.metodo ? el('div', { className: 'sub', textContent: ROTULO_LEITURA[r.metodo] || r.metodo }) : null),
+        el('td', { textContent: r.paginas_lidas }), el('td', { textContent: r.encontrados }), el('td', { textContent: r.novos }),
+        el('td', { textContent: r.repetidos }), el('td', { className: 'sub', textContent: r.mensagem || '' })))))
+      : el('div', { className: 'sub', textContent: 'Sem detalhes por página para esta pesquisa (feita antes da atualização, ou sem acesso às seções dela).' }));
+  } catch (e) { linha.firstChild.replaceChildren(el('div', { className: 'sub', textContent: traduzErro(e) })); }
+}
 
 // ---------- bases ----------
 async function carregarBasesAba() {
@@ -424,7 +732,21 @@ async function prepararPesquisa() {
   const guardado = sessionStorage.getItem(CHAVE_PEDIDO);
   if (guardado) acompanhar(guardado);
 }
-$('p-base').addEventListener('change', () => { if (!PESQ.pedido) mostrarUltima(); });
+$('p-base').addEventListener('change', () => { atualizarInstituicoesPesquisa(); if (!PESQ.pedido) mostrarUltima(); });
+// lista de instituições da base escolhida (barra de pesquisa e filtro de Novidades)
+function atualizarInstituicoesPesquisa() {
+  $('p-inst').hidden = !E.v3;
+  if (!E.v3) return;
+  opcoes('p-inst', E.instituicoes.filter(i => i.base_id === $('p-base').value && i.ativa).map(i => [i.id, i.nome]), 'Todas as instituições');
+  $('p-inst').hidden = $('p-inst').options.length < 3;
+}
+function atualizarFiltroInstituicao() {
+  $('n-inst').hidden = !E.v3 || E.instituicoes.length < 2;
+  if (!E.v3) return;
+  const base = $('n-base').value;
+  opcoes('n-inst', E.instituicoes.filter(i => !base || i.base_id === base).map(i => [i.id, i.nome]), 'Todas as instituições');
+}
+$('n-base').addEventListener('change', atualizarFiltroInstituicao);
 $('n-base').addEventListener('change', () => {
   if (!PESQ.pedido && $('n-base').value && [...$('p-base').options].some(o => o.value === $('n-base').value)) { $('p-base').value = $('n-base').value; mostrarUltima(); }
 });
@@ -452,19 +774,30 @@ async function mostrarUltima() {
     : 'Ainda não houve pesquisa nesta base. A coleta automática roda de hora em hora.';
 }
 
-$('p-botao').onclick = async () => {
+$('p-botao').onclick = () => {
   const base = $('p-base').value;
-  if (!base) return;
+  if (base) pedirPesquisa({ base, instituicao: (E.v3 && $('p-inst').value) || null });
+};
+
+// Pedido de pesquisa: base inteira, uma instituição, uma seção (Testar) ou Descobrir seções.
+async function pedirPesquisa({ base, instituicao = null, fonte = null, modo = 'coleta' }) {
+  if (PESQ.pedido) { aviso('Espere a pesquisa em andamento terminar.', true); return; }
   $('p-botao').disabled = true;
+  $('pesquisa').hidden = false;
+  if (!$('aba-fontes').hidden) $('pesquisa').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const rascunho = { status: 'pendente', criado_em: new Date().toISOString(), base_id: base, instituicao_id: instituicao, fonte_id: fonte, modo };
   try {
-    const id = await q(sb.rpc('solicitar_coleta', { base }));
+    const id = E.v3
+      ? await q(sb.rpc('solicitar_pesquisa', { p_base: base, p_instituicao: instituicao, p_fonte: fonte, p_modo: modo }))
+      : await q(sb.rpc('solicitar_coleta', { base }));
     sessionStorage.setItem(CHAVE_PEDIDO, id);
-    acompanhar(id, true);
+    desenharAndamento(rascunho);
+    acompanhar(id);
   } catch (e) {
     $('p-botao').disabled = false;
-    desenharAndamento({ status: 'erro', mensagem: traduzErro(e) }, true);
+    desenharAndamento({ ...rascunho, status: 'erro', mensagem: traduzErro(e) }, true);
   }
-};
+}
 
 function acompanhar(id, novo = false) {
   clearTimeout(PESQ.timer);
@@ -478,11 +811,11 @@ function acompanhar(id, novo = false) {
       if (/não encontrada/i.test(e.message || '')) { encerrarAcompanhamento(); $('p-andamento').hidden = true; return; }
       PESQ.timer = setTimeout(passo, 8000); return;   // falha de rede passageira: tenta de novo
     }
-    if (c.base_id && [...$('p-base').options].some(o => o.value === c.base_id)) $('p-base').value = c.base_id;
+    if (c.base_id && $('p-base').value !== c.base_id && [...$('p-base').options].some(o => o.value === c.base_id)) { $('p-base').value = c.base_id; atualizarInstituicoesPesquisa(); }
     desenharAndamento(c);
     if (c.status === 'concluida' || c.status === 'erro') {
       encerrarAcompanhamento();
-      if (c.status === 'concluida') { await carregarFontes(); carregarNovidades(true); }
+      if (c.status === 'concluida') { await carregarFontes(); carregarNovidades(true); if (!$('aba-relatorios').hidden) carregarRelatorios(); }
       mostrarUltima();
       return;
     }
@@ -502,26 +835,30 @@ function desenharAndamento(c, soMensagem = false) {
   const caixa = $('p-andamento'); caixa.hidden = false;
   const desde = c.criado_em ? new Date(c.criado_em) : new Date();
   const min = Math.max(0, Math.round((Date.now() - desde.getTime()) / 6e4));
-  const base = nomeBase(c.base_id || $('p-base').value);
+  const fonte = c.fonte_id ? E.fontes.find(f => f.id === c.fonte_id) : null;
+  const alvo = fonte ? `"${nomeSecao(fonte)}"` : c.instituicao_id ? nomeInstituicao(c.instituicao_id) || 'instituição' : nomeBase(c.base_id || $('p-base').value);
+  const descoberta = c.modo === 'descoberta';
+  const acao = descoberta ? `Descoberta de seções de ${alvo}` : fonte ? `Teste da seção ${alvo}` : `Pesquisa de ${alvo}`;
   let classe = '', titulo = '', detalhe = '', girando = false;
   if (c.status === 'pendente') {
     girando = true;
-    titulo = `Pesquisa de ${base} solicitada às ${fmt.format(desde).split(' ')[1] || ''}. Aguardando o robô começar…`;
+    titulo = `${acao} solicitada às ${fmt.format(desde).split(' ')[1] || ''}. Aguardando o robô começar…`;
     detalhe = min >= 10
       ? 'O GitHub está demorando para iniciar (isso às vezes acontece). Se não começar, a coleta automática da próxima hora atende este pedido.'
       : 'Costuma começar em menos de 1 minuto.';
     if (min >= 10) classe = 'espera';
   } else if (c.status === 'executando') {
     girando = true;
-    titulo = `Robô trabalhando: lendo ${c.fontes_total ?? ''} fonte(s) de ${base}…`;
-    detalhe = 'Leva de 1 a 3 minutos. Pode continuar usando o painel.';
+    titulo = descoberta ? `Robô visitando o site de ${alvo} para encontrar seções…` : `Robô trabalhando: lendo ${c.fontes_total ?? ''} página(s) de ${alvo}…`;
+    detalhe = 'Leva de 1 a 4 minutos. Pode continuar usando o painel.';
   } else if (c.status === 'concluida') {
     classe = 'ok';
-    titulo = `Pesquisa concluída: ${c.novos ?? 0} novidade(s) encontrada(s) em ${base}.`;
-    detalhe = c.mensagem || '';
+    titulo = descoberta ? `Descoberta concluída: ${c.novos ?? 0} seção(ões) sugerida(s) para ${alvo}.`
+      : `${fonte ? 'Teste concluído' : 'Pesquisa concluída'}: ${c.novos ?? 0} novidade(s) em ${alvo}.`;
+    detalhe = (c.mensagem || '') + (descoberta && c.novos ? ' As sugestões aparecem na aba Fontes, dentro da instituição.' : fonte || E.v3 ? ' Resultado de cada página na aba Relatórios.' : '');
   } else {
     classe = 'erro';
-    titulo = soMensagem ? 'Não foi possível pedir a pesquisa.' : 'A pesquisa não foi concluída.';
+    titulo = soMensagem ? `Não foi possível pedir: ${acao.toLowerCase()}.` : `${acao} não foi concluída.`;
     detalhe = c.mensagem || '';
   }
   const passos = soMensagem ? null : el('div', { className: 'passos' },

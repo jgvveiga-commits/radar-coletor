@@ -89,6 +89,19 @@
   .config{background:#fff;border:1px solid var(--linha);border-radius:12px;padding:18px;max-width:640px}
   .config h2{margin:0 0 4px;font-size:17px}
   .config ol{padding-left:18px;font-size:13px;color:#475467;margin:8px 0}
+  .inst{background:#fff;border:1px solid var(--linha);border-radius:12px;padding:14px;margin-bottom:12px}
+  .inst.pausada{opacity:.7}
+  .inst-topo{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:flex-start;margin-bottom:10px}
+  .inst h3{margin:0 0 4px;font-size:16px}
+  .inst .tabela{border-radius:8px}
+  .sugestoes{background:#f5f8ff;border:1px dashed #9fb7ea;border-radius:10px;padding:10px 12px;margin-bottom:10px}
+  .sug-topo{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:6px;font-size:14px}
+  .sug{display:grid;grid-template-columns:1fr auto auto;gap:10px;align-items:center;padding:6px 0;border-top:1px solid #dde6fb;font-size:13px}
+  table.relatorio{font-size:12px;background:#fafbfc}
+  table.relatorio th{background:#f2f4f7}
+  details.avancado{grid-column:1/-1;margin-top:10px;border:1px solid var(--linha);border-radius:8px;padding:6px 10px}
+  details.avancado summary{cursor:pointer;font-size:13px;color:var(--marca);font-weight:600}
+  @media (max-width:640px){.sug{grid-template-columns:1fr}}
   #aviso{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#1d2330;color:#fff;padding:10px 16px;border-radius:8px;font-size:14px;z-index:99;max-width:92vw}
   @media (max-width:640px){.grade{grid-template-columns:1fr}.cel-esconde{display:none}.barra select{flex:1 1 45%}}
 </style>
@@ -137,6 +150,7 @@
     <nav class="abas" id="abas">
       <button data-aba="novidades" class="ativa">Novidades</button>
       <button data-aba="fontes">Fontes</button>
+      <button data-aba="relatorios">Relatórios</button>
       <button data-aba="bases" data-admin>Bases</button>
       <button data-aba="usuarios" data-admin>Usuários</button>
       <button data-aba="config" data-admin>Configurações</button>
@@ -147,6 +161,7 @@
     <section class="pesquisa" id="pesquisa" hidden>
       <span class="titulo-p">Pesquisar agora</span>
       <select id="p-base" aria-label="Base a pesquisar"></select>
+      <select id="p-inst" aria-label="Instituição a pesquisar" hidden></select>
       <button class="btn prim" id="p-botao">Pesquisar agora</button>
       <div class="ultima" id="p-ultima"></div>
       <div class="andamento" id="p-andamento" hidden></div>
@@ -158,6 +173,7 @@
       <div class="barra">
         <input type="search" id="n-busca" placeholder="Buscar no título (ex.: barbeiro, aprendiz, edital)">
         <select id="n-base"><option value="">Todas as bases</option></select>
+        <select id="n-inst" hidden><option value="">Todas as instituições</option></select>
         <select id="n-uf"><option value="">Todos os estados</option></select>
         <select id="n-cat"><option value="">Todas as categorias</option></select>
         <select id="n-periodo"><option value="1">Últimas 24h</option><option value="7" selected>Últimos 7 dias</option><option value="30">Últimos 30 dias</option><option value="0">Tudo</option></select>
@@ -172,17 +188,30 @@
       <div class="barra">
         <input type="search" id="f-busca" placeholder="Filtrar fontes">
         <select id="f-base"><option value="">Todas as bases</option></select>
-        <select id="f-sit"><option value="">Todas as situações</option><option value="ok">Funcionando</option><option value="erro">Com erro</option><option value="nunca">Ainda não lidas</option><option value="pausada">Pausadas</option></select>
+        <select id="f-sit"><option value="">Todas as situações</option><option value="ok">OK (com conteúdo)</option><option value="vazia">Vazias (abriu, mas sem itens)</option><option value="erro">Com erro</option><option value="parcial">Parciais</option><option value="nunca">Ainda não lidas</option><option value="pausada">Pausadas</option></select>
         <div class="dir" data-gestor>
-          <button class="btn" id="f-pacote" data-admin>+ Pacote SENAC (28 unidades)</button>
-          <button class="btn prim" id="f-nova">+ Nova fonte</button>
+          <button class="btn" id="f-pacote" data-admin>+ Pacote SENAC</button>
+          <button class="btn" id="f-nova-inst" hidden>+ Instituição</button>
+          <button class="btn prim" id="f-nova">+ Seção</button>
         </div>
       </div>
-      <div class="tabela"><table>
+      <div id="f-grupos" hidden></div>
+      <div class="tabela" id="f-legado"><table>
         <thead><tr><th>Fonte</th><th>Base</th><th>UF</th><th>Situação</th><th class="cel-esconde">Itens</th><th class="cel-esconde">Última leitura</th><th data-gestor></th></tr></thead>
         <tbody id="f-tabela"></tbody>
       </table></div>
-      <p class="dica">O robô lê todas as fontes ativas de hora em hora. Fonte nova ou editada é lida na próxima passagem.</p>
+      <p class="dica">O robô lê todas as seções ativas de hora em hora. <b>OK</b> = encontrou conteúdo e gravou · <b>Vazia</b> = a página abriu, mas nenhum item foi reconhecido · <b>Erro</b> = não foi possível ler. Use <b>Testar</b> para ler uma seção na hora.</p>
+    </section>
+
+    <!-- RELATÓRIOS -->
+    <section id="aba-relatorios" hidden>
+      <div class="barra">
+        <select id="r-base"><option value="">Todas as bases</option></select>
+        <select id="r-tipo"><option value="">Todas as pesquisas</option><option value="automatica">Automáticas</option><option value="manual">Pelo painel e testes</option><option value="descoberta">Descoberta de seções</option></select>
+        <div class="dir"><button class="btn" onclick="carregarRelatorios()">Atualizar</button></div>
+      </div>
+      <div id="r-lista"></div>
+      <p class="dica">Cada pesquisa guarda o resultado de cada página: quantas páginas leu, quantos itens reconheceu, quantas novidades gravou e os erros. O histórico fica guardado por 120 dias.</p>
     </section>
 
     <!-- BASES -->
@@ -231,19 +260,48 @@
 
 <!-- DIÁLOGOS -->
 <dialog id="d-fonte"><form method="dialog" id="form-fonte">
-  <h2 id="df-titulo">Nova fonte</h2>
+  <h2 id="df-titulo">Nova seção</h2>
   <div class="grade">
-    <div class="inteiro"><label>Base</label><select id="df-base" required></select></div>
-    <div class="inteiro"><label>Nome</label><input id="df-nome" required placeholder="Ex.: SENAC Sergipe – Notícias"></div>
+    <div><label>Base</label><select id="df-base" required></select></div>
+    <div id="df-bloco-inst" data-v3><label>Instituição</label><select id="df-inst"></select></div>
+    <div class="inteiro"><label>Nome da seção</label><input id="df-nome" required placeholder="Ex.: Trabalhe Conosco, Agenda de cursos, Notícias"></div>
     <div class="inteiro"><label>Endereço da página</label><input id="df-url" type="url" required placeholder="https://..."></div>
     <div><label>Estado (UF)</label><select id="df-uf" required></select></div>
-    <div><label>Leitura</label><select id="df-tipo"><option value="auto">Automática (RSS se houver)</option><option value="rss">Endereço é um RSS</option><option value="html">Só links da página</option></select></div>
-    <div class="inteiro"><label>Palavras-chave (opcional, separadas por vírgula)</label><input id="df-palavras" placeholder="curso, vaga, edital"><div class="dica">Se preencher, só guarda itens que tenham alguma dessas palavras.</div></div>
+    <div><label>Leitura</label><select id="df-tipo"><option value="auto">Automática (recomendado)</option><option value="rss">Endereço é um RSS</option><option value="html">Só links da página</option><option value="js" data-v3>Página em JavaScript (abre navegador)</option><option value="pdf" data-v3>Documento PDF</option></select></div>
+    <div class="inteiro" data-v3><label>Categoria fixa (opcional)</label><input id="df-cat" list="lista-categorias" placeholder="Em branco = o robô decide pelo título"><div class="dica">Ex.: "Vagas e seleções" para a página Trabalhe Conosco.</div></div>
+    <details class="avancado" id="df-avancado">
+      <summary>Opções avançadas de leitura</summary>
+      <div class="grade">
+        <div class="inteiro"><label>Palavras-chave (só guarda itens com alguma delas)</label><input id="df-palavras" placeholder="curso, vaga, edital"></div>
+        <div data-v3><label>Só links que contenham</label><input id="df-incluir" placeholder="/cursos/, edital"></div>
+        <div data-v3><label>Ignorar links que contenham</label><input id="df-excluir" placeholder="/tag/, login"></div>
+        <div data-v3><label>Área da página</label><input id="df-area" placeholder="#conteudo ou .lista-cursos ou main"></div>
+        <div data-v3><label>Páginas a seguir (paginação)</label><input id="df-paginas" type="number" min="1" max="10" value="1"></div>
+        <div class="inteiro" data-v3><label>Endereço das próximas páginas (opcional)</label><input id="df-padrao" placeholder="Ex.: ?page={n} ou /pagina/{n}/ — em branco = segue o botão 'Próxima'"></div>
+        <div class="inteiro dica" data-v3>Separe vários valores por vírgula. Para expressão regular, comece com <code>re:</code>.</div>
+      </div>
+    </details>
     <div class="inteiro"><label>Observações</label><input id="df-obs"></div>
-    <div class="inteiro"><label class="chk"><input type="checkbox" id="df-ativa" checked> Fonte ativa (o robô lê)</label></div>
+    <div class="inteiro"><label class="chk"><input type="checkbox" id="df-ativa" checked> Seção ativa (o robô lê)</label></div>
   </div>
   <div class="rodape"><button class="btn" value="cancelar" formnovalidate>Cancelar</button><button class="btn prim" value="salvar">Salvar</button></div>
 </form></dialog>
+
+<dialog id="d-inst"><form method="dialog" id="form-inst">
+  <h2 id="di-titulo">Nova instituição</h2>
+  <div class="grade">
+    <div class="inteiro"><label>Base</label><select id="di-base" required></select></div>
+    <div class="inteiro"><label>Nome</label><input id="di-nome" required placeholder="Ex.: SENAC Acre, Prefeitura de Itabaiana, Portal G1 Sergipe"></div>
+    <div><label>Segmento</label><input id="di-segmento" list="lista-segmentos" placeholder="Educação, Notícias, Política..."></div>
+    <div><label>Estado (UF)</label><select id="di-uf"></select></div>
+    <div class="inteiro"><label>Site principal</label><input id="di-site" type="url" placeholder="https://..."><div class="dica">Usado pelo botão "Descobrir seções".</div></div>
+    <div class="inteiro"><label>Observações</label><input id="di-obs"></div>
+    <div class="inteiro"><label class="chk"><input type="checkbox" id="di-ativa" checked> Instituição ativa (pausada = nenhuma seção dela é lida)</label></div>
+  </div>
+  <div class="rodape"><button class="btn" value="cancelar" formnovalidate>Cancelar</button><button class="btn prim" value="salvar">Salvar</button></div>
+</form></dialog>
+<datalist id="lista-segmentos"></datalist>
+<datalist id="lista-categorias"></datalist>
 
 <dialog id="d-base"><form method="dialog" id="form-base">
   <h2 id="db-titulo">Nova base</h2>

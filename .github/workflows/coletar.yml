@@ -1,6 +1,6 @@
 name: Coletar novidades
 
-run-name: ${{ github.event_name == 'schedule' && 'Coleta automática (todas as bases)' || (inputs.base_id != '' && 'Pesquisa pelo painel (uma base)' || 'Coleta manual (todas as bases)') }}
+run-name: ${{ github.event_name == 'schedule' && 'Coleta automática (todas as bases)' || (inputs.modo == 'descoberta' && 'Descobrir seções (uma instituição)' || (inputs.fonte_id != '' && 'Testar seção (pelo painel)' || (inputs.instituicao_id != '' && 'Pesquisa pelo painel (uma instituição)' || (inputs.base_id != '' && 'Pesquisa pelo painel (uma base)' || 'Coleta manual (todas as bases)')))) }}
 
 on:
   schedule:
@@ -17,6 +17,21 @@ on:
         required: false
         default: ""
         type: string
+      instituicao_id:
+        description: "Instituição a pesquisar (vazio = todas da base)"
+        required: false
+        default: ""
+        type: string
+      fonte_id:
+        description: "Seção a testar (vazio = todas)"
+        required: false
+        default: ""
+        type: string
+      modo:
+        description: "coleta ou descoberta (procurar seções no site)"
+        required: false
+        default: "coleta"
+        type: string
 
 permissions:
   contents: read
@@ -31,18 +46,32 @@ concurrency:
 jobs:
   coletar:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: robo/requirements.txt
+
+      # Navegador (para páginas montadas por JavaScript) e leitor de PDF.
+      # Se falhar, o robô continua: só essas páginas ficam marcadas com erro.
+      - name: Preparar navegador e leitor de PDF
+        continue-on-error: true
+        run: |
+          pip install --disable-pip-version-check -q -r robo/requirements.txt
+          python -m playwright install --with-deps chromium
+
       - name: Rodar o robô
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           BASE_ID: ${{ inputs.base_id }}
           PEDIDO_ID: ${{ inputs.pedido_id }}
+          INSTITUICAO_ID: ${{ inputs.instituicao_id }}
+          FONTE_ID: ${{ inputs.fonte_id }}
+          MODO: ${{ inputs.modo }}
         run: python -I robo/coletar.py
 
       # O GitHub desliga tarefas agendadas de repositórios sem alterações por 60 dias.

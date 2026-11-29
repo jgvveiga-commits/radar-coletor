@@ -1,21 +1,29 @@
 #!/usr/bin/env python3
-"""Robô Coletor Universal (versão com banco Supabase).
+"""Robô Coletor Universal — orquestra a coleta e grava no Supabase.
 
-Lê do banco as fontes ativas de todas as bases, visita cada página, descobre
-publicações (RSS quando o site oferece, senão os links da página) e grava no
-banco só o que é novo. Usa apenas a biblioteca padrão do Python.
+Para cada seção (fonte) ativa:
+  1. lê a página (RSS, links da página, PDF; segue a paginação se configurado);
+  2. se a página só funciona com JavaScript ou bloqueia o robô, abre num navegador;
+  3. reconhece os itens (título, descrição, data, link) e a categoria;
+  4. grava só o que é novo e não repete o mesmo link entre seções da mesma base;
+  5. registra o resultado de CADA página no relatório da pesquisa.
+
+Situação de cada seção:
+  ok      encontrou conteúdo e gravou
+  vazia   a página abriu, mas nenhum item foi reconhecido
+  parcial encontrou conteúdo, mas parte não pôde ser gravada
+  erro    não foi possível ler a página
 
 Variáveis de ambiente (no GitHub ficam em Settings → Secrets):
   SUPABASE_URL           endereço do projeto (https://xxxx.supabase.co)
   SUPABASE_SERVICE_KEY   chave secreta (service_role / secret) — nunca no site
-Opcionais (vêm do botão "Pesquisar agora" do painel):
-  BASE_ID                pesquisa só esta base
-  PEDIDO_ID              registro da pesquisa na tabela coletas
+Opcionais (vêm dos botões do painel):
+  BASE_ID, INSTITUICAO_ID, FONTE_ID   limitam a pesquisa
+  PEDIDO_ID                           registro da pesquisa (tabela coletas)
+  MODO                                'coleta' (padrão) ou 'descoberta'
 """
 from __future__ import annotations
 
-import gzip
-import hashlib
 import json
 import os
 import re
@@ -24,380 +32,29 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import urllib.robotparser
-import zlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
-from html import unescape
-from html.parser import HTMLParser
-from xml.etree import ElementTree as ET
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # módulos do robô (python -I não inclui a pasta)
+import extrator as X  # noqa: E402
+import leitor as L    # noqa: E402
 
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
 SUPABASE_CHAVE = os.environ.get("SUPABASE_SERVICE_KEY", "")
 DIAS_GUARDADOS = int(os.environ.get("DIAS_GUARDADOS", "365"))
-
-AGENTE = "RoboColetorUniversal/1.0 (+monitoramento de informacoes publicas)"
-TEMPO_LIMITE = 25
-TAMANHO_MAX = 4_000_000
-MAX_ITENS_POR_FONTE = 150
+DIAS_RELATORIOS = int(os.environ.get("DIAS_RELATORIOS", "120"))
 TRABALHOS_SIMULTANEOS = 8
+LIMITE_PAGINAS = 10
+UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
-# --------------------------------------------------------------------------
-# Rede
-# --------------------------------------------------------------------------
-
-def baixar(url: str) -> tuple[str, str, str]:
-    """Retorna (texto, url_final, tipo_conteudo)."""
-    req = urllib.request.Request(url, headers={
-        "User-Agent": AGENTE,
-        "Accept": "text/html,application/xhtml+xml,application/rss+xml,application/xml;q=0.9,*/*;q=0.5",
-        "Accept-Encoding": "gzip, deflate",
-        "Accept-Language": "pt-BR,pt;q=0.9",
-    })
-    with urllib.request.urlopen(req, timeout=TEMPO_LIMITE) as resp:
-        bruto = resp.read(TAMANHO_MAX + 1)
-        if len(bruto) > TAMANHO_MAX:
-            raise ValueError("página grande demais")
-        codificacao = (resp.headers.get("Content-Encoding") or "").lower()
-        if codificacao == "gzip":
-            bruto = gzip.decompress(bruto)
-        elif codificacao == "deflate":
-            bruto = zlib.decompress(bruto)
-        tipo = resp.headers.get("Content-Type") or ""
-        return decodificar(bruto, tipo), resp.geturl(), tipo.lower()
-
-
-def decodificar(bruto: bytes, tipo: str) -> str:
-    candidatos = []
-    m = re.search(r"charset=([\w-]+)", tipo, re.I)
-    if m:
-        candidatos.append(m.group(1))
-    m = re.search(rb"<meta[^>]+charset=[\"']?([\w-]+)", bruto[:4000], re.I)
-    if m:
-        candidatos.append(m.group(1).decode("ascii", "ignore"))
-    m = re.search(rb"<\?xml[^>]+encoding=[\"']([\w-]+)", bruto[:200], re.I)
-    if m:
-        candidatos.append(m.group(1).decode("ascii", "ignore"))
-    # UTF-8 primeiro: se o texto decodifica sem erro, é UTF-8 (muitos sites
-    # declaram a codificação errada). Senão, segue o que a página declara.
-    for cod in ["utf-8"] + candidatos + ["cp1252"]:
-        try:
-            return bruto.decode(cod)
-        except (LookupError, UnicodeDecodeError):
-            continue
-    return bruto.decode("latin-1", "replace")
-
-
-_robots: dict[str, urllib.robotparser.RobotFileParser | None] = {}
-
-def permitido_por_robots(url: str) -> bool:
-    p = urllib.parse.urlsplit(url)
-    base = f"{p.scheme}://{p.netloc}"
-    if base not in _robots:
-        rp = urllib.robotparser.RobotFileParser()
-        try:
-            texto, _, _ = baixar(base + "/robots.txt")
-            rp.parse(texto.splitlines())
-            _robots[base] = rp
-        except Exception:
-            _robots[base] = None  # sem robots.txt: liberado
-    rp = _robots[base]
-    return True if rp is None else rp.can_fetch(AGENTE, url)
-
-# --------------------------------------------------------------------------
-# Leitura de HTML
-# --------------------------------------------------------------------------
-
-AREAS_IGNORADAS = {"nav", "header", "footer", "aside", "script", "style", "noscript", "form", "select"}
-CLASSES_MENU = re.compile(r"(^|[\s_-])(menu|navbar|nav|rodape|footer|header|cabecalho|breadcrumb|social|redes|cookie|lgpd|skip)([\s_-]|$)", re.I)
-TAGS_VAZIAS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
-
-
-class LeitorHTML(HTMLParser):
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.pilha: list[bool] = []          # True = dentro de área ignorada
-        self.links: list[dict] = []
-        self.feeds: list[str] = []
-        self.titulo_pagina = ""
-        self._no_title = False
-        self._link_atual: dict | None = None
-        self._data_atual: str | None = None
-        self.qtd_texto = 0
-
-    @property
-    def ignorando(self) -> bool:
-        return any(self.pilha)
-
-    def handle_starttag(self, tag, attrs):
-        a = dict(attrs)
-        if tag == "link" and "alternate" in (a.get("rel") or "").lower():
-            if re.search(r"rss|atom", a.get("type") or "", re.I) and a.get("href"):
-                self.feeds.append(a["href"])
-        if tag == "title":
-            self._no_title = True
-        if tag == "time" and a.get("datetime"):
-            self._data_atual = a["datetime"]
-        if tag in TAGS_VAZIAS:
-            return
-        classes = f"{a.get('class') or ''} {a.get('id') or ''} {a.get('role') or ''}"
-        self.pilha.append(tag in AREAS_IGNORADAS or bool(CLASSES_MENU.search(classes)) or a.get("role") == "navigation")
-        if tag == "a" and not self.ignorando and a.get("href"):
-            self._link_atual = {"href": a["href"], "texto": "", "title": a.get("title") or "", "data": self._data_atual}
-
-    def handle_endtag(self, tag):
-        if tag == "title":
-            self._no_title = False
-        if tag in TAGS_VAZIAS:
-            return
-        if tag == "a" and self._link_atual is not None:
-            self.links.append(self._link_atual)
-            self._link_atual = None
-        if tag in ("article", "li"):
-            self._data_atual = None
-        # fecha até a tag correspondente (HTML mal formado é comum)
-        if self.pilha:
-            self.pilha.pop()
-
-    def handle_data(self, data):
-        if self._no_title:
-            self.titulo_pagina += data
-        if self._link_atual is not None:
-            self._link_atual["texto"] += data
-        if not self.ignorando:
-            self.qtd_texto += len(data.strip())
-
-
-def limpar(t: str) -> str:
-    return re.sub(r"\s+", " ", unescape(t or "")).strip()
-
-
-def dominio_base(host: str) -> str:
-    host = host.lower().split(":")[0]
-    return re.sub(r"^(www\d?|portal|site)\.", "", host)
-
-
-TEXTOS_GENERICOS = re.compile(r"^(saiba mais|leia mais|ver mais|veja mais|clique aqui|acesse|mais|ver todos?|ver todas|voltar|início|inicio|home|entrar|login|buscar|pesquisar|fechar|próxim[oa]|anterior|\d+|»|«|>|<)$", re.I)
-EXTENSOES_IGNORADAS = re.compile(r"\.(jpe?g|png|gif|webp|svg|ico|css|js|zip|rar|mp4|mp3|woff2?|ttf)(\?|$)", re.I)
-REDES = re.compile(r"(facebook|instagram|twitter|x\.com|youtube|linkedin|tiktok|whatsapp|wa\.me|t\.me|flickr|spotify)\.", re.I)
-
-
-def links_da_pagina(html: str, url_base: str) -> tuple[list[dict], LeitorHTML]:
-    leitor = LeitorHTML()
-    try:
-        leitor.feed(html)
-        leitor.close()
-    except Exception:
-        pass
-    base = dominio_base(urllib.parse.urlsplit(url_base).netloc)
-    vistos, itens = set(), []
-    for l in leitor.links:
-        href = l["href"].strip()
-        if href.startswith(("#", "mailto:", "tel:", "javascript:", "whatsapp:")):
-            continue
-        url = urllib.parse.urljoin(url_base, href)
-        partes = urllib.parse.urlsplit(url)
-        if partes.scheme not in ("http", "https"):
-            continue
-        host = partes.netloc.lower()
-        if not dominio_base(host).endswith(base) or REDES.search(host) or EXTENSOES_IGNORADAS.search(partes.path):
-            continue
-        texto = limpar(l["texto"]) or limpar(l["title"])
-        if len(texto) < 12 or TEXTOS_GENERICOS.match(texto):
-            continue
-        if partes.path in ("", "/") and not partes.query:
-            continue
-        chave = url_canonica(url)
-        if chave in vistos or chave == url_canonica(url_base):
-            continue
-        vistos.add(chave)
-        itens.append({"titulo": texto[:300], "url": url, "publicado": normalizar_data(l.get("data"))})
-        if len(itens) >= MAX_ITENS_POR_FONTE:
-            break
-    return itens, leitor
-
-# --------------------------------------------------------------------------
-# Leitura de RSS / Atom
-# --------------------------------------------------------------------------
-
-def sem_ns(tag: str) -> str:
-    return tag.rsplit("}", 1)[-1].lower()
-
-
-def itens_do_feed(xml: str, url_base: str) -> list[dict]:
-    if re.search(r"<!ENTITY", xml[:5000], re.I):
-        raise ValueError("feed com declarações não permitidas")
-    raiz = ET.fromstring(xml.encode("utf-8") if isinstance(xml, str) else xml)
-    itens = []
-    for el in raiz.iter():
-        if sem_ns(el.tag) not in ("item", "entry"):
-            continue
-        dados = {}
-        for filho in el:
-            nome = sem_ns(filho.tag)
-            if nome == "link":
-                href = filho.get("href") or (filho.text or "")
-                rel = filho.get("rel", "alternate")
-                if href and rel == "alternate" and "link" not in dados:
-                    dados["link"] = href.strip()
-            elif nome in ("title", "pubdate", "published", "updated", "date", "guid", "id", "description", "summary"):
-                dados.setdefault(nome, "".join(filho.itertext()))
-        titulo = limpar(re.sub(r"<[^>]+>", " ", dados.get("title", "")))
-        link = dados.get("link") or (dados.get("guid") if str(dados.get("guid", "")).startswith("http") else "")
-        if not titulo or not link:
-            continue
-        resumo = limpar(re.sub(r"<[^>]+>", " ", dados.get("description") or dados.get("summary") or ""))[:400]
-        data = dados.get("pubdate") or dados.get("published") or dados.get("updated") or dados.get("date")
-        itens.append({"titulo": titulo[:300], "url": urllib.parse.urljoin(url_base, link), "publicado": normalizar_data(data), "resumo": resumo})
-        if len(itens) >= MAX_ITENS_POR_FONTE:
-            break
-    return itens
-
-
-def parece_feed(texto: str, tipo: str) -> bool:
-    return "xml" in tipo or "rss" in tipo or bool(re.match(r"\s*(<\?xml[^>]*>\s*)?<(rss|feed|rdf:RDF)\b", texto[:500], re.I))
-
-# --------------------------------------------------------------------------
-# Utilidades
-# --------------------------------------------------------------------------
-
-def url_canonica(url: str) -> str:
-    p = urllib.parse.urlsplit(url)
-    consulta = [(k, v) for k, v in urllib.parse.parse_qsl(p.query) if not k.lower().startswith(("utm_", "fbclid", "gclid"))]
-    caminho = p.path.rstrip("/") or "/"
-    return urllib.parse.urlunsplit(("https", dominio_base(p.netloc), caminho, urllib.parse.urlencode(sorted(consulta)), ""))
-
-
-def normalizar_data(valor) -> str | None:
-    if not valor:
-        return None
-    valor = str(valor).strip()
-    try:
-        d = parsedate_to_datetime(valor)
-    except (TypeError, ValueError, IndexError):
-        try:
-            d = datetime.fromisoformat(valor.replace("Z", "+00:00"))
-        except ValueError:
-            return None
-    if d.tzinfo is None:
-        d = d.replace(tzinfo=timezone.utc)
-    return d.astimezone(timezone.utc).isoformat(timespec="seconds")
-
-
-CATEGORIAS = [
-    ("Vagas e seleções", r"vaga|emprego|trabalhe|carreira|processo[ -]?seletivo|sele[cç][aã]o|est[aá]gio|jovem aprendiz|banco de talentos|contrata"),
-    ("Cursos gratuitos", r"gratuit|psg|programa senac de gratuidade|bolsa|sem custo|de gra[cç]a"),
-    ("Editais e licitações", r"edital|editais|licita|preg[aã]o|chamamento|cota[cç][aã]o|concorr[eê]ncia|compras"),
-    ("Cursos", r"curso|capacita|qualifica|t[eé]cnico|gradua|p[oó]s-gradua|matr[ií]cula|inscri[cç]|turma|oficina|workshop|palestra"),
-    ("Eventos", r"evento|semana|feira|festival|encontro|congresso|semin[aá]rio|agenda"),
-    ("Notícias", r"not[ií]cia|imprensa|blog|artigo|release|/20\d\d/"),
-]
-
-def classificar(titulo: str, url: str) -> str:
-    texto = f"{titulo} {urllib.parse.unquote(url)}".lower()
-    for nome, padrao in CATEGORIAS:
-        if re.search(padrao, texto):
-            return nome
-    return "Outros"
-
-
-def identificador(fonte_id: str, url: str) -> str:
-    return hashlib.sha1(f"{fonte_id}|{url_canonica(url)}".encode()).hexdigest()[:16]
+MSG_VAZIA = ("a página abriu, mas nenhum item foi reconhecido. Confira o endereço da seção "
+             "ou ajuste o filtro/área nas opções avançadas.")
 
 
 def agora() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
-
-def ler_json(caminho, padrao):
-    try:
-        with open(caminho, encoding="utf-8") as f:
-            return json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError):
-        return padrao
-
-
-def gravar_json(caminho, dados):
-    tmp = caminho + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(dados, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, caminho)
-
-# --------------------------------------------------------------------------
-# Coleta de uma fonte
-# --------------------------------------------------------------------------
-
-def coletar_fonte(fonte: dict, feed_conhecido: str | None) -> dict:
-    inicio = time.time()
-    resultado = {"fonte_id": fonte["id"], "situacao": "ok", "metodo": "", "itens": [], "mensagem": "", "feed": feed_conhecido}
-    try:
-        url = fonte["url"]
-        if not permitido_por_robots(url):
-            raise PermissionError("o site pede para robôs não lerem esta página (robots.txt)")
-        tipo_fonte = fonte.get("tipo", "auto")
-        itens: list[dict] = []
-
-        # 1) Feed já descoberto em coleta anterior
-        if tipo_fonte != "html" and feed_conhecido:
-            try:
-                texto, final, tipo = baixar(feed_conhecido)
-                itens = itens_do_feed(texto, final)
-                resultado["metodo"] = "rss"
-            except Exception:
-                resultado["feed"] = None
-                itens = []
-
-        if not itens:
-            texto, final, tipo = baixar(url)
-            if parece_feed(texto, tipo):
-                itens = itens_do_feed(texto, final)
-                resultado.update(metodo="rss", feed=final)
-            else:
-                links, leitor = links_da_pagina(texto, final)
-                # 2) Página anuncia um feed? Usa ele (mais preciso, traz datas)
-                if tipo_fonte != "html":
-                    for f in leitor.feeds[:2]:
-                        f_url = urllib.parse.urljoin(final, f)
-                        if re.search(r"comments", f_url):
-                            continue
-                        try:
-                            t2, fin2, _ = baixar(f_url)
-                            do_feed = itens_do_feed(t2, fin2)
-                            if do_feed:
-                                itens = do_feed
-                                resultado.update(metodo="rss", feed=fin2)
-                                break
-                        except Exception:
-                            continue
-                # 3) Senão, links da página
-                if not itens:
-                    itens = links
-                    resultado["metodo"] = "links"
-                    if not itens and leitor.qtd_texto < 300:
-                        raise RuntimeError("a página quase não tem conteúdo; o site deve montar a tela por JavaScript. Cadastre o endereço da página de notícias/cursos ou do RSS.")
-
-        palavras = [p.lower() for p in fonte.get("palavras_chave") or []]
-        if palavras:
-            itens = [i for i in itens if any(p in f"{i['titulo']} {i.get('resumo','')} {i['url']}".lower() for p in palavras)]
-        resultado["itens"] = itens
-    except urllib.error.HTTPError as e:
-        resultado.update(situacao="erro", mensagem=f"o site respondeu com erro {e.code}")
-    except urllib.error.URLError as e:
-        resultado.update(situacao="erro", mensagem=f"não foi possível acessar o site ({getattr(e, 'reason', e)})")
-    except Exception as e:  # noqa: BLE001
-        resultado.update(situacao="erro", mensagem=str(e)[:300] or e.__class__.__name__)
-    resultado["duracao_s"] = round(time.time() - inicio, 1)
-    return resultado
-
-# --------------------------------------------------------------------------
-# Execução geral
-# --------------------------------------------------------------------------
-
-
-# --------------------------------------------------------------------------
-# Banco (API REST do Supabase)
-# --------------------------------------------------------------------------
+# ============================================================== banco
 
 def banco(metodo: str, caminho: str, corpo=None, prefer: str | None = None):
     cab = {"apikey": SUPABASE_CHAVE, "Content-Type": "application/json", "Accept": "application/json"}
@@ -415,21 +72,27 @@ def banco(metodo: str, caminho: str, corpo=None, prefer: str | None = None):
         raise RuntimeError(f"banco respondeu {e.code} em {metodo} {caminho.split('?')[0]}: {e.read().decode()[:300]}") from None
 
 
-UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+def esquema_novo() -> bool:
+    """Parte 3 do banco instalada? Se não, o robô trabalha como antes."""
+    try:
+        banco("GET", "fontes?select=instituicao_id,secao,categoria_padrao,config,paginas_lidas&limit=1")
+        banco("GET", "coletas_fontes?select=id&limit=1")
+        return True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 class Registro:
-    """Anota no banco (tabela coletas) o andamento e o resultado da pesquisa.
-    Se a tabela ainda não existir (parte 2 do banco não instalada), só avisa
-    e a coleta segue normalmente."""
+    """Anota no banco (tabela coletas) o andamento e o resultado da pesquisa."""
 
-    def __init__(self, pedido_id: str | None, base_id: str | None):
+    def __init__(self, pedido_id: str | None, manual: bool):
         self.id = pedido_id
-        self.base_id = base_id
+        self.manual = manual
         self.ativo = True
         self.inicio = agora()
         run = os.environ.get("GITHUB_RUN_ID")
-        self.url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{os.environ.get('GITHUB_REPOSITORY')}/actions/runs/{run}" if run else None
+        self.url = (f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/"
+                    f"{os.environ.get('GITHUB_REPOSITORY')}/actions/runs/{run}") if run else None
 
     def _salvar(self, campos: dict):
         if not self.ativo or not self.id:
@@ -444,7 +107,7 @@ class Registro:
         if self.id:
             self._salvar(campos)
             return
-        try:  # coleta automática: cria o próprio registro
+        try:   # coleta automática: cria o próprio registro
             r = banco("POST", "coletas?select=id", {"origem": "automatica", "base_id": None, **campos},
                       prefer="return=representation")
             self.id = r[0]["id"] if r else None
@@ -457,22 +120,30 @@ class Registro:
                       "novos": novos, "mensagem": mensagem})
 
     def atender_pendentes(self, por_base: dict):
-        """Na coleta automática, pedidos manuais que ficaram parados (ex.: GitHub
-        demorou) são dados como atendidos com o resultado da base."""
-        if not self.ativo or self.base_id:
+        """Na coleta automática, pedidos manuais parados (ex.: GitHub demorou)
+        são dados como atendidos com o resultado da base."""
+        if not self.ativo or self.manual:
             return
         try:
-            pend = banco("GET", f"coletas?select=id,base_id&status=eq.pendente&origem=eq.manual&criado_em=lt.{urllib.parse.quote(self.inicio)}")
-            for p in pend or []:
-                r = por_base.get(p["base_id"])
-                if not r:
-                    continue
+            pend = banco("GET", "coletas?select=id,base_id,instituicao_id,fonte_id,modo&status=eq.pendente&origem=eq.manual"
+                                f"&criado_em=lt.{urllib.parse.quote(self.inicio)}")
+        except Exception:  # noqa: BLE001
+            try:   # banco sem a parte 3
+                pend = banco("GET", f"coletas?select=id,base_id&status=eq.pendente&origem=eq.manual&criado_em=lt.{urllib.parse.quote(self.inicio)}")
+            except Exception as e:  # noqa: BLE001
+                print("Aviso: não consegui atualizar pedidos pendentes:", e)
+                return
+        for p in pend or []:
+            r = por_base.get(p.get("base_id"))
+            if not r or p.get("modo", "coleta") != "coleta":
+                continue
+            try:
                 banco("PATCH", f"coletas?id=eq.{p['id']}", {
                     "status": "concluida", "iniciado_em": self.inicio, "concluido_em": agora(),
                     "fontes_total": r["ok"] + r["erro"], "fontes_ok": r["ok"], "fontes_erro": r["erro"], "novos": r["novos"],
                     "mensagem": "Atendida pela coleta automática.", "execucao_url": self.url}, prefer="return=minimal")
-        except Exception as e:  # noqa: BLE001
-            print("Aviso: não consegui atualizar pedidos pendentes:", e)
+            except Exception as e:  # noqa: BLE001
+                print("Aviso:", e)
 
 
 def resumo_github(linhas: list[str]):
@@ -481,107 +152,422 @@ def resumo_github(linhas: list[str]):
         with open(caminho, "a", encoding="utf-8") as f:
             f.write("\n".join(linhas) + "\n")
 
+# ============================================================== leitura de uma seção
+
+def _novo_resultado(fonte: dict) -> dict:
+    return {"situacao": "ok", "metodo": "", "paginas": 0, "itens": [], "mensagem": "", "obs": [],
+            "feed": fonte.get("feed_descoberto"), "precisa_js": False, "motivo_js": "", "inicio": time.time()}
+
+
+def ler_paginas(html: str, url: str, cfg: dict, obter) -> tuple[list[dict], X.LeitorHTML, int, list[str]]:
+    """Lê a página e, se configurado, as seguintes (paginação)."""
+    max_pag = max(1, min(int(cfg.get("max_paginas") or 1), LIMITE_PAGINAS))
+    leitor = X.ler_html(html, cfg.get("area"))
+    primeira, obs = leitor, []
+    itens, vistos = [], set()
+    visitadas = {X.url_canonica(url)}
+
+    def juntar(novos):
+        n = 0
+        for i in novos:
+            c = X.url_canonica(i["url"])
+            if c not in vistos:
+                vistos.add(c)
+                itens.append(i)
+                n += 1
+        return n
+
+    juntar(X.itens_dos_links(leitor, url, cfg))
+    pag, atual = 1, url
+    while pag < max_pag:
+        prox = X.proxima_pagina(leitor, atual, pag + 1, cfg, visitadas)
+        if not prox:
+            break
+        visitadas.add(X.url_canonica(prox))
+        try:
+            html, atual = obter(prox)
+        except Exception as e:  # noqa: BLE001
+            obs.append(f"página {pag + 1} não abriu ({str(e)[:80]})")
+            break
+        leitor = X.ler_html(html, cfg.get("area"))
+        pag += 1
+        if juntar(X.itens_dos_links(leitor, atual, cfg)) == 0:
+            break
+    return itens, primeira, pag, obs
+
+
+def _obter_direto(url: str) -> tuple[str, str]:
+    r = L.baixar(url)
+    return r.texto, r.url_final
+
+
+def coletar_secao(fonte: dict) -> dict:
+    """Fase 1 (em paralelo, sem navegador)."""
+    r = _novo_resultado(fonte)
+    cfg = fonte.get("config") or {}
+    tipo = fonte.get("tipo") or "auto"
+    url = fonte["url"]
+    try:
+        if not L.permitido_por_robots(url):
+            raise PermissionError("o site pede para robôs não lerem esta página (robots.txt)")
+        if tipo == "js":
+            r.update(precisa_js=True, motivo_js="seção marcada como página em JavaScript")
+            return r
+
+        if tipo == "pdf" or urllib.parse.urlsplit(url).path.lower().endswith(".pdf"):
+            resp = L.baixar(url, limite=L.TAMANHO_MAX_PDF)
+            r["obs"] += resp.observacoes
+            if not resp.bruto[:5].startswith(b"%PDF"):
+                raise RuntimeError("o endereço não devolveu um arquivo PDF")
+            r.update(itens=X.itens_do_pdf(resp.bruto, resp.url_final), metodo="pdf", paginas=1)
+            return r
+
+        if tipo in ("auto", "rss") and r["feed"]:
+            try:
+                resp = L.baixar(r["feed"])
+                itens = X.itens_do_feed(resp.texto, resp.url_final)
+                if itens:
+                    r.update(itens=itens, metodo="rss", paginas=1)
+                    return r
+            except Exception:  # noqa: BLE001
+                pass
+            r["feed"] = None
+
+        resp = L.baixar(url)
+        r["obs"] += resp.observacoes
+        texto = resp.texto
+        if X.parece_feed(texto, resp.tipo):
+            r.update(itens=X.itens_do_feed(texto, resp.url_final), metodo="rss", feed=resp.url_final, paginas=1)
+            return r
+        if tipo == "rss":
+            raise RuntimeError("o endereço não é um RSS válido")
+
+        itens, leitor, pag, obs = ler_paginas(texto, resp.url_final, cfg, _obter_direto)
+        r["obs"] += obs
+        r.update(itens=itens, metodo="links", paginas=pag)
+        if cfg.get("area") and not leitor.area_encontrada:
+            r["obs"].append(f'área "{cfg["area"]}" não encontrada na página')
+
+        # Página inicial sem filtros: se o site oferece RSS, ele é mais preciso (traz datas).
+        caminho = urllib.parse.urlsplit(url).path
+        usar_feed = tipo == "auto" and (cfg.get("usar_feed") or (caminho in ("", "/") and not cfg.get("incluir") and not cfg.get("area")))
+        if usar_feed:
+            for f in leitor.feeds[:2]:
+                f_url = urllib.parse.urljoin(resp.url_final, f)
+                if "comments" in f_url:
+                    continue
+                try:
+                    r2 = L.baixar(f_url)
+                    do_feed = X.itens_do_feed(r2.texto, r2.url_final)
+                    if do_feed:
+                        r.update(itens=do_feed, metodo="rss", feed=r2.url_final)
+                        break
+                except Exception:  # noqa: BLE001
+                    continue
+
+        if not r["itens"] and tipo == "auto" and (leitor.qtd_texto < 400 or (not leitor.links and leitor.qtd_texto < 1500)):
+            r.update(precisa_js=True, motivo_js="a página quase não tem conteúdo sem JavaScript")
+    except L.SiteBloqueou as e:
+        if tipo == "html":
+            r.update(situacao="erro", mensagem=str(e))
+        else:
+            r.update(precisa_js=True, motivo_js=str(e))
+    except urllib.error.HTTPError as e:
+        r.update(situacao="erro", mensagem=f"o site respondeu com erro {e.code}" + (" (endereço não existe mais?)" if e.code == 404 else ""))
+    except urllib.error.URLError as e:
+        razao = str(getattr(e, "reason", e))
+        if "SSL" in razao and tipo != "html":
+            r.update(precisa_js=True, motivo_js="conexão segura recusada pelo leitor simples")
+        else:
+            r.update(situacao="erro", mensagem=f"não foi possível acessar o site ({razao[:120]})")
+    except Exception as e:  # noqa: BLE001
+        r.update(situacao="erro", mensagem=str(e)[:300] or e.__class__.__name__)
+    return r
+
+
+def fase_navegador(pendentes: list[tuple[dict, dict]]):
+    """Fase 2 (sequencial): páginas que precisam de navegador."""
+    if not pendentes:
+        return
+    nav = L.Navegador()
+    try:
+        for fonte, r in pendentes:
+            cfg = fonte.get("config") or {}
+            if not nav.disponivel():
+                r.update(situacao="erro", mensagem=f"precisa de navegador ({r['motivo_js']}), mas {nav.motivo_indisponivel}")
+                continue
+            try:
+                html, final = nav.abrir(fonte["url"])
+                itens, leitor, pag, obs = ler_paginas(html, final, cfg, nav.abrir)
+                r.update(itens=itens, metodo="js", paginas=pag, precisa_js=False)
+                r["obs"] += obs + [f"lida com navegador ({r['motivo_js']})"]
+                if cfg.get("area") and not leitor.area_encontrada:
+                    r["obs"].append(f'área "{cfg["area"]}" não encontrada na página')
+            except L.SiteBloqueou as e:
+                r.update(situacao="erro", mensagem=str(e))
+            except Exception as e:  # noqa: BLE001
+                r.update(situacao="erro", mensagem=f"o navegador não conseguiu abrir a página ({str(e)[:150]})")
+    finally:
+        nav.fechar()
+
+
+def finalizar(fonte: dict, r: dict):
+    palavras = [p.lower() for p in fonte.get("palavras_chave") or []]
+    if palavras and r["itens"]:
+        r["itens"] = [i for i in r["itens"] if any(p in f"{i['titulo']} {i.get('resumo', '')} {i['url']}".lower() for p in palavras)]
+        if not r["itens"]:
+            r["obs"].append("itens encontrados, mas nenhum com as palavras-chave da seção")
+    if r["situacao"] != "erro":
+        r["situacao"] = "ok" if r["itens"] else "vazia"
+        if r["situacao"] == "vazia" and not r["mensagem"]:
+            r["mensagem"] = MSG_VAZIA
+    r["duracao_s"] = round(time.time() - r["inicio"], 1)
+
+# ============================================================== gravação
+
+def gravar_secao(fonte: dict, r: dict, momento: str, novo: bool, vistos_base: dict) -> tuple[int, int, int]:
+    """Grava os itens novos. Retorna (gravados, repetidos_em_outras_secoes, novos_que_contam)."""
+    primeira = fonte.get("primeira_coleta") is None
+    categoria_padrao = fonte.get("categoria_padrao")
+    linhas, chaves = [], set()
+    for item in r["itens"]:
+        canon = X.url_canonica(item["url"])
+        extra = (item["versao"],) if item.get("versao") else ()
+        chave = X.hash_curto(fonte["id"], canon, *extra)
+        if chave in chaves:
+            continue
+        chaves.add(chave)
+        linha = {
+            "fonte_id": fonte["id"], "base_id": fonte["base_id"], "uf": fonte["uf"], "chave": chave,
+            "titulo": item["titulo"], "url": item["url"], "resumo": item.get("resumo") or None,
+            "categoria": X.classificar(item["titulo"], item["url"], categoria_padrao),
+            "publicado_em": item.get("publicado"), "visto_em": momento,
+            "base_inicial": primeira,      # 1ª leitura: o que já existia vira "base inicial", não novidade
+        }
+        if novo:
+            linha["hash_url"] = X.hash_curto(fonte["base_id"], canon, *extra)
+        linhas.append(linha)
+
+    repetidos = 0
+    if novo and linhas:
+        # Mesmo link já guardado por OUTRA seção da mesma base? Não repete.
+        ja = vistos_base.setdefault(fonte["base_id"], set())
+        hashes = [l["hash_url"] for l in linhas]
+        for i in range(0, len(hashes), 100):
+            lote = ",".join(hashes[i:i + 100])
+            existentes = banco("GET", f"itens?select=hash_url&base_id=eq.{fonte['base_id']}&fonte_id=neq.{fonte['id']}&hash_url=in.({lote})")
+            ja.update(e["hash_url"] for e in existentes or [])
+        antes = len(linhas)
+        linhas = [l for l in linhas if l["hash_url"] not in ja]
+        repetidos = antes - len(linhas)
+
+    gravados = 0
+    for i in range(0, len(linhas), 200):
+        inseridos = banco("POST", "itens?on_conflict=fonte_id,chave&select=id", linhas[i:i + 200],
+                          prefer="resolution=ignore-duplicates,return=representation")
+        gravados += len(inseridos or [])
+    if novo:
+        vistos_base.setdefault(fonte["base_id"], set()).update(l["hash_url"] for l in linhas)
+    return gravados, repetidos, (0 if primeira else gravados)
+
+# ============================================================== descoberta de seções
+
+def descobrir(instituicao_id: str, reg: Registro) -> int:
+    inst = (banco("GET", f"instituicoes?id=eq.{instituicao_id}&select=*") or [None])[0]
+    if not inst:
+        reg.terminar(0, 1, 0, "Instituição não encontrada.", status="erro")
+        return 1
+    reg.comecar(1)
+    cadastradas = banco("GET", f"fontes?instituicao_id=eq.{instituicao_id}&select=url") or []
+    sugeridas = banco("GET", f"sugestoes_secoes?instituicao_id=eq.{instituicao_id}&select=url") or []
+    ja = {X.url_canonica(x["url"]) for x in cadastradas + sugeridas}
+    site = inst.get("site") or (cadastradas[0]["url"] if cadastradas else None)
+    if not site:
+        reg.terminar(0, 1, 0, "Cadastre o endereço do site da instituição para descobrir seções.", status="erro")
+        return 1
+    print(f"Descobrindo seções de {inst['nome']} em {site}")
+    sugestoes, obs = [], []
+    try:
+        resp = L.baixar(site)
+        sugestoes = X.descobrir_secoes(resp.texto, resp.url_final, ja)
+        obs += resp.observacoes
+    except Exception as e:  # noqa: BLE001
+        obs.append(f"leitura simples falhou ({str(e)[:80]})")
+    if len(sugestoes) < 3:                 # menu montado por JavaScript? tenta com navegador
+        nav = L.Navegador()
+        try:
+            if nav.disponivel():
+                html, final = nav.abrir(site)
+                ja2 = ja | {X.url_canonica(s["url"]) for s in sugestoes}
+                sugestoes += X.descobrir_secoes(html, final, ja2)
+                obs.append("menu lido com navegador")
+            else:
+                obs.append(nav.motivo_indisponivel or "")
+        except Exception as e:  # noqa: BLE001
+            obs.append(f"navegador falhou ({str(e)[:80]})")
+        finally:
+            nav.fechar()
+    criadas = 0
+    if sugestoes:
+        linhas = [{"instituicao_id": instituicao_id, "base_id": inst["base_id"], **s} for s in sugestoes]
+        r = banco("POST", "sugestoes_secoes?on_conflict=instituicao_id,url&select=id", linhas,
+                  prefer="resolution=ignore-duplicates,return=representation")
+        criadas = len(r or [])
+    for s in sugestoes:
+        print(f"  sugestão: {s['nome']:<35} {s['url']}  [{s['categoria']}]")
+    msg = (f"{criadas} seção(ões) sugerida(s) para {inst['nome']}. Revise em Fontes." if criadas
+           else f"Nenhuma seção nova encontrada em {inst['nome']}." + (f" ({'; '.join(o for o in obs if o)})" if obs else ""))
+    reg.terminar(1, 0, criadas, msg)
+    resumo_github([f"## Descoberta de seções — {inst['nome']}", "", msg, "",
+                   "| Seção sugerida | Endereço | Categoria |", "|---|---|---|",
+                   *[f"| {s['nome']} | {s['url']} | {s['categoria']} |" for s in sugestoes]])
+    print(msg)
+    return 0
+
+# ============================================================== principal
 
 def main() -> int:
     if not SUPABASE_URL or not SUPABASE_CHAVE:
         print("Faltam SUPABASE_URL e SUPABASE_SERVICE_KEY (no GitHub: Settings → Secrets and variables → Actions).")
         return 1
-
-    base_id = (os.environ.get("BASE_ID") or "").strip() or None
-    pedido_id = (os.environ.get("PEDIDO_ID") or "").strip() or None
-    if (base_id and not UUID.match(base_id)) or (pedido_id and not UUID.match(pedido_id)):
-        print("Pedido inválido (base_id/pedido_id fora do formato).")
+    env = {k: (os.environ.get(k) or "").strip() or None for k in ("BASE_ID", "INSTITUICAO_ID", "FONTE_ID", "PEDIDO_ID")}
+    modo = (os.environ.get("MODO") or "coleta").strip() or "coleta"
+    if any(v and not UUID.match(v) for v in env.values()) or modo not in ("coleta", "descoberta"):
+        print("Pedido inválido (identificadores fora do formato).")
         return 1
-    reg = Registro(pedido_id, base_id)
-    print("Pesquisa pelo painel — só uma base." if base_id else "Coleta automática — todas as bases ativas.")
+    base_id, inst_id, fonte_id, pedido_id = env["BASE_ID"], env["INSTITUICAO_ID"], env["FONTE_ID"], env["PEDIDO_ID"]
+    manual = bool(base_id or inst_id or fonte_id or pedido_id)
+    reg = Registro(pedido_id, manual)
 
-    filtro = f"&base_id=eq.{base_id}" if base_id else ""
     try:
-        fontes = banco("GET", f"fontes?select=*,bases!inner(ativa,nome)&ativa=eq.true&bases.ativa=eq.true{filtro}&order=nome")
+        novo = esquema_novo()
+    except Exception:  # noqa: BLE001
+        novo = False
+    if modo == "descoberta":
+        if not (novo and inst_id):
+            reg.terminar(0, 1, 0, "Descobrir seções precisa da parte 3 do banco e de uma instituição.", status="erro")
+            return 1
+        return descobrir(inst_id, reg)
+
+    escopo = ("uma seção" if fonte_id else "uma instituição" if inst_id else "uma base" if base_id else "todas as bases ativas")
+    print(f"{'Pesquisa pelo painel' if manual else 'Coleta automática'} — {escopo}." + ("" if novo else " (banco sem a parte 3: modo compatível)"))
+
+    sel = "*,bases!inner(ativa,nome)" + (",instituicoes(nome,ativa,segmento)" if novo else "")
+    filtro = "&bases.ativa=eq.true"
+    filtro += f"&id=eq.{fonte_id}" if fonte_id else "&ativa=eq.true"   # testar seção funciona mesmo pausada
+    if base_id:
+        filtro += f"&base_id=eq.{base_id}"
+    if inst_id and novo:
+        filtro += f"&instituicao_id=eq.{inst_id}"
+    try:
+        fontes = banco("GET", f"fontes?select={sel}{filtro}&order=nome")
     except Exception as e:  # noqa: BLE001
         print(f"Não consegui ler o banco. Confira SUPABASE_URL e SUPABASE_SERVICE_KEY nos Secrets do GitHub.\nDetalhe: {e}")
         reg.terminar(0, 0, 0, "O robô não conseguiu ler o banco de dados.", status="erro")
         return 1
+    if novo and not fonte_id:   # instituição pausada: suas seções ficam de fora
+        fontes = [f for f in fontes if not f.get("instituicoes") or f["instituicoes"].get("ativa", True)]
+
     reg.comecar(len(fontes))
     if not fontes:
-        print("Nenhuma fonte ativa para pesquisar.")
-        reg.terminar(0, 0, 0, "Nenhuma fonte ativa para pesquisar.")
+        print("Nenhuma seção ativa para pesquisar.")
+        reg.terminar(0, 0, 0, "Nenhuma seção ativa para pesquisar.")
         return 0
 
     with ThreadPoolExecutor(TRABALHOS_SIMULTANEOS) as pool:
-        resultados = list(pool.map(lambda f: coletar_fonte(f, f.get("feed_descoberto")), fontes))
+        resultados = list(pool.map(coletar_secao, fontes))
+    fase_navegador([(f, r) for f, r in zip(fontes, resultados) if r["precisa_js"] and r["situacao"] != "erro"])
 
     momento = agora()
-    total_novos = falhas = 0
+    totais = {"ok": 0, "vazia": 0, "parcial": 0, "erro": 0}
+    total_novos = 0
     por_base: dict = {}
-    tabela = ["| Fonte | Base | Situação | Encontrados | Novos | Observação |", "|---|---|---|---|---|---|"]
+    vistos_base: dict = {}
+    relatorio = []
+    tabela = ["| Instituição | Seção | Situação | Páginas | Encontrados | Novidades | Repetidos | Observação |",
+              "|---|---|---|---|---|---|---|---|"]
+    rotulo = {"ok": "✅ OK", "vazia": "⚠️ Vazia", "parcial": "🟠 Parcial", "erro": "❌ Erro"}
+
     for fonte, r in zip(fontes, resultados):
+        finalizar(fonte, r)
         primeira = fonte.get("primeira_coleta") is None
-        novos = 0
+        gravados = repetidos = novos = 0
+        if r["situacao"] == "ok":
+            try:
+                gravados, repetidos, novos = gravar_secao(fonte, r, momento, novo, vistos_base)
+            except Exception as e:  # noqa: BLE001
+                r["situacao"] = "parcial" if gravados else "erro"
+                r["mensagem"] = f"falha ao gravar: {e}"
+        if primeira and r["situacao"] == "ok":
+            r["obs"].append("1ª leitura: itens guardados como base inicial (novidades a partir da próxima)")
+        mensagem = "; ".join(x for x in [r["mensagem"], *r["obs"]] if x)[:900] or None
+        status = {
+            "ultima_verificacao": momento, "situacao": r["situacao"], "metodo": r["metodo"] or None,
+            "encontrados": len(r["itens"]), "novos": novos, "mensagem": mensagem, "feed_descoberto": r.get("feed"),
+        }
+        if novo:
+            status.update(paginas_lidas=r["paginas"], gravados=gravados)
+        if r["situacao"] == "ok":
+            status["ultima_ok"] = momento
+            if primeira:
+                status["primeira_coleta"] = momento
         try:
-            linhas, chaves = [], set()
-            for item in r["itens"]:
-                chave = identificador(fonte["id"], item["url"])
-                if chave in chaves:
-                    continue
-                chaves.add(chave)
-                linhas.append({
-                    "fonte_id": fonte["id"], "base_id": fonte["base_id"], "uf": fonte["uf"], "chave": chave,
-                    "titulo": item["titulo"], "url": item["url"], "resumo": item.get("resumo") or None,
-                    "categoria": classificar(item["titulo"], item["url"]),
-                    "publicado_em": item.get("publicado"), "visto_em": momento,
-                    # 1ª leitura: o que já existia vira "base inicial", não novidade.
-                    "base_inicial": primeira,
-                })
-            for i in range(0, len(linhas), 200):
-                inseridos = banco("POST", "itens?on_conflict=fonte_id,chave&select=id", linhas[i:i + 200],
-                                  prefer="resolution=ignore-duplicates,return=representation")
-                novos += len(inseridos or [])
-            status = {
-                "ultima_verificacao": momento, "situacao": r["situacao"], "metodo": r["metodo"] or None,
-                "encontrados": len(r["itens"]), "novos": 0 if primeira else novos,
-                "mensagem": r["mensagem"] or None, "feed_descoberto": r.get("feed"),
-            }
-            if r["situacao"] == "ok":
-                status["ultima_ok"] = momento
-                if primeira:
-                    status["primeira_coleta"] = momento
             banco("PATCH", f"fontes?id=eq.{fonte['id']}", status, prefer="return=minimal")
         except Exception as e:  # noqa: BLE001
-            r["situacao"], r["mensagem"] = "erro", f"falha ao gravar: {e}"
-        ok = r["situacao"] == "ok"
-        if not ok:
-            falhas += 1
-        novos_contados = 0 if primeira else novos
-        total_novos += novos_contados
+            print("Aviso: não consegui atualizar a seção:", e)
+
+        totais[r["situacao"]] += 1
+        total_novos += novos
         b = por_base.setdefault(fonte["base_id"], {"ok": 0, "erro": 0, "novos": 0})
-        b["ok" if ok else "erro"] += 1
-        b["novos"] += novos_contados
-        sinal = "OK " if ok else "ERRO"
-        obs = (r["mensagem"] or ("1ª leitura (vira base inicial)" if primeira and ok else "")).replace("|", "/")
-        print(f"[{sinal}] {fonte['nome'][:45]:<45} {r['metodo'] or '-':<6} encontrados={len(r['itens']):<4} novos={novos:<4}{' (1ª leitura)' if primeira and ok else ''} {r['mensagem']}")
-        tabela.append(f"| {fonte['nome']} | {(fonte.get('bases') or {}).get('nome', '')} | {'✅ OK' if ok else '❌ Erro'} | {len(r['itens'])} | {novos_contados} | {obs[:160]} |")
+        b["ok" if r["situacao"] in ("ok", "vazia") else "erro"] += 1
+        b["novos"] += novos
+        inst_nome = (fonte.get("instituicoes") or {}).get("nome") or fonte["nome"]
+        secao = fonte.get("secao") or fonte["nome"]
+        relatorio.append({
+            "coleta_id": reg.id, "fonte_id": fonte["id"], "base_id": fonte["base_id"], "instituicao": inst_nome,
+            "secao": secao, "url": fonte["url"], "uf": fonte.get("uf"), "situacao": r["situacao"], "metodo": r["metodo"] or None,
+            "paginas_lidas": r["paginas"], "encontrados": len(r["itens"]), "novos": novos, "gravados": gravados,
+            "repetidos": repetidos, "mensagem": mensagem, "duracao_s": r["duracao_s"],
+        })
+        print(f"[{r['situacao'].upper():<7}] {inst_nome[:28]:<28} {secao[:28]:<28} {r['metodo'] or '-':<5} "
+              f"pág={r['paginas']:<2} encontrados={len(r['itens']):<4} novos={novos:<4} repetidos={repetidos:<3} {mensagem or ''}")
+        tabela.append(f"| {inst_nome} | {secao} | {rotulo[r['situacao']]} | {r['paginas']} | {len(r['itens'])} | {novos} | {repetidos} | {(mensagem or '').replace('|', '/')[:200]} |")
 
-    if not base_id:
-        limite = datetime.fromtimestamp(time.time() - DIAS_GUARDADOS * 86400, timezone.utc).isoformat(timespec="seconds")
+    if novo and reg.id and reg.ativo and relatorio:
         try:
-            banco("DELETE", f"itens?visto_em=lt.{urllib.parse.quote(limite)}", prefer="return=minimal")
+            for i in range(0, len(relatorio), 200):
+                banco("POST", "coletas_fontes", relatorio[i:i + 200], prefer="return=minimal")
         except Exception as e:  # noqa: BLE001
-            print("Aviso: limpeza de itens antigos falhou:", e)
+            print("Aviso: não consegui gravar o relatório por página:", e)
 
-    ok_total = len(fontes) - falhas
-    todas_falharam = ok_total == 0
-    msg = (f"{total_novos} novidade(s) em {ok_total} fonte(s) lida(s)" + (f"; {falhas} fonte(s) com erro (veja a aba Fontes)." if falhas else "."))
-    if todas_falharam:
-        msg = "Nenhuma fonte pôde ser lida. Veja as mensagens na aba Fontes."
-    reg.terminar(ok_total, falhas, total_novos, msg, status="erro" if todas_falharam else "concluida")
+    if not manual:   # limpeza só na coleta automática
+        def antes_de(dias):
+            return urllib.parse.quote(datetime.fromtimestamp(time.time() - dias * 86400, timezone.utc).isoformat(timespec="seconds"))
+        for caminho in [f"itens?visto_em=lt.{antes_de(DIAS_GUARDADOS)}"] + (
+                [f"coletas_fontes?criado_em=lt.{antes_de(DIAS_RELATORIOS)}"] if novo else []):
+            try:
+                banco("DELETE", caminho, prefer="return=minimal")
+            except Exception as e:  # noqa: BLE001
+                print("Aviso: limpeza falhou:", e)
+
+    lidas = totais["ok"] + totais["vazia"]
+    falhas = totais["erro"] + totais["parcial"]
+    nada_funcionou = totais["ok"] == 0 and totais["vazia"] == 0
+    partes = [f"{total_novos} novidade(s)", f"{totais['ok']} seção(ões) com conteúdo"]
+    if totais["vazia"]:
+        partes.append(f"{totais['vazia']} vazia(s)")
+    if falhas:
+        partes.append(f"{falhas} com erro")
+    msg = "Nenhuma página pôde ser lida. Veja as mensagens na aba Fontes." if nada_funcionou else ", ".join(partes) + ". Detalhes no relatório."
+    reg.terminar(lidas, falhas, total_novos, msg, status="erro" if nada_funcionou else "concluida")
     reg.atender_pendentes(por_base)
 
-    titulo = "Pesquisa pelo painel" if base_id else "Coleta automática"
-    resumo_github([f"## {titulo}", "", f"**Fontes:** {len(fontes)} · **OK:** {ok_total} · **Com erro:** {falhas} · **Novidades:** {total_novos}", "", *tabela])
-    print(f"\nFontes: {len(fontes)} | com erro: {falhas} | novidades nesta passagem: {total_novos}")
-    # Fica vermelho no GitHub só se NENHUMA fonte funcionou (sinal de problema geral).
-    return 1 if todas_falharam else 0
+    titulo = "Pesquisa pelo painel" if manual else "Coleta automática"
+    resumo_github([f"## {titulo} — {escopo}", "",
+                   f"**Seções:** {len(fontes)} · ✅ **OK:** {totais['ok']} · ⚠️ **Vazias:** {totais['vazia']} · "
+                   f"❌ **Erro/parcial:** {falhas} · **Novidades:** {total_novos}", "", *tabela])
+    print(f"\nSeções: {len(fontes)} | ok: {totais['ok']} | vazias: {totais['vazia']} | erro/parcial: {falhas} | novidades: {total_novos}")
+    return 1 if nada_funcionou else 0
 
 
 if __name__ == "__main__":

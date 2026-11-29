@@ -1,9 +1,16 @@
 # Radar Coletor
 
-Sistema online, com o seu domínio, que vigia sites de instituições (SENAC, Fecomércio, CDLs, FCDLs…) e mostra as novidades de cada uma.
+Plataforma online, com o seu domínio, que vigia sites de instituições e portais (SENAC, Fecomércio, CDLs, prefeituras, câmaras, portais de notícias…) e mostra as novidades de cada um.
+
+**Organização:** `Base (cliente) → Instituição → Seções`. Cada seção é uma página vigiada do site, como Agenda de cursos, Cursos gratuitos, Editais, EAD, Jovem Aprendiz, Trabalhe Conosco ou Notícias. Detalhes técnicos em [ARQUITETURA.md](ARQUITETURA.md).
 
 - **Bases separadas:** cada cliente vê só a própria base. A separação é feita dentro do banco de dados, então não dá para burlar pela página.
-- **Fontes editáveis pelo painel:** você cadastra, edita, pausa e exclui os sites vigiados, sem mexer em código.
+- **Instituições e seções editáveis pelo painel:** você cadastra, edita, pausa, exclui e **testa** cada seção, sem mexer em código. O botão **Descobrir seções** faz o robô visitar o site e sugerir as seções que encontrar.
+- **Robô que lê qualquer tipo de página:** sites comuns, RSS, páginas montadas por JavaScript (com navegador de verdade), paginação e PDFs. Ele pega título, descrição, data, categoria e link, e não repete o mesmo link entre seções.
+- **Relatórios por página:** cada pesquisa mostra o resultado de cada seção:
+  - **OK:** encontrou e gravou;
+  - **Vazia:** abriu, mas não achou nada;
+  - **Erro:** não abriu.
 - **Controle total dos acessos:** para cada pessoa você define senha, validade, base, estados liberados e papel. Você pode bloquear, renovar (+30 dias), trocar a senha ou remover quando quiser. Bloqueio e vencimento valem na hora.
 - **Robô automático** de hora em hora, e botão **Pesquisar agora** no painel, para pesquisar uma base na hora sem entrar no GitHub.
 
@@ -26,7 +33,7 @@ Se preferir um domínio próprio novo (por exemplo `radarcoletor.com.br`), basta
 
 ### 1. Supabase: criar o banco
 1. Crie uma conta em **supabase.com** e clique em **New project**. Use o nome `radar-coletor`, crie uma senha forte para o banco (guarde-a) e escolha a região **South America (São Paulo)**.
-2. Abra **SQL Editor → New query**, cole todo o conteúdo do arquivo `supabase/banco.sql` e clique em **Run**. Deve aparecer "Success". Depois faça o mesmo com o arquivo `supabase/02-pesquisa-pelo-painel.sql`.
+2. Abra **SQL Editor → New query**, cole todo o conteúdo do arquivo `supabase/banco.sql` e clique em **Run**. Deve aparecer "Success". Depois faça o mesmo, nesta ordem, com `supabase/02-pesquisa-pelo-painel.sql`, `supabase/03-instituicoes-e-secoes.sql` e (opcional, piloto) `supabase/04-piloto-senac-acre.sql`.
 3. Em **Authentication → Sign In / Providers → Email**, **desligue "Confirm email"** e salve. Assim, as contas que você cria no painel já funcionam na hora.
 4. Em **Project Settings → API Keys**, anote:
    - o **Project URL** (`https://xxxx.supabase.co`), que fica em Project Settings → Data API;
@@ -101,13 +108,47 @@ Qualquer pessoa com acesso válido a uma base pode pedir uma pesquisa daquela ba
 
 A coleta automática de hora em hora continua igual, para todas as bases ativas. O robô também mantém o GitHub sem desligar a tarefa automática por inatividade.
 
+## Instituições e seções
+
+Na aba **Fontes**, cada instituição aparece num cartão com as suas seções.
+
+| Botão | O que faz | Quem pode |
+|---|---|---|
+| **+ Instituição** | Cadastra um órgão ou portal: nome, segmento, estado e site. | Gestor e administrador |
+| **+ Seção** | Cadastra uma página do site, com categoria fixa opcional e opções avançadas: filtro de links, área da página, paginação e palavras-chave. | Gestor e administrador |
+| **Descobrir seções** | O robô visita o site e sugere as seções. Você clica em **Adicionar** ou **Ignorar**. | Gestor e administrador |
+| **Testar** | Lê só aquela seção na hora e mostra o resultado (funciona até com a seção pausada). | Gestor e administrador |
+| **Pesquisar** | Pesquisa agora todas as seções da instituição. | Todos com acesso |
+| **Pausar / Ativar / Excluir** | Vale para a seção ou para a instituição inteira. | Gestor e administrador |
+
+**Situações de uma seção:**
+
+| Situação | Significado |
+|---|---|
+| **OK** | Encontrou conteúdo e gravou. |
+| **Vazia** | A página abriu, mas nenhum item foi reconhecido. Confira o endereço ou ajuste as opções avançadas. |
+| **Parcial** | Parte não pôde ser gravada. |
+| **Erro** | Não abriu. A mensagem diz o motivo. |
+
+**Aplicar o modelo a outras instituições (exemplo: os 28 SENACs):**
+1. Abra o cartão da instituição e clique em **Descobrir seções**.
+2. Revise as sugestões e clique em **Adicionar todas**, ou adicione uma por uma.
+3. Clique em **Testar** em cada seção nova e veja a situação.
+4. Se uma seção vier **Vazia** ou trouxer itens que não interessam, use **Editar → Opções avançadas** e preencha "Só links que contenham" ou "Área da página".
+
+**Primeira leitura:** quando uma seção é lida pela primeira vez, o que já existia vira "base inicial". As novidades aparecem a partir da leitura seguinte. Para ver tudo, marque **Incluir itens da 1ª leitura** na aba Novidades.
+
+## Relatórios
+
+A aba **Relatórios** lista as pesquisas (automáticas, pelo painel, testes e descobertas). Clique em **Ver páginas** para ver, seção por seção, a situação, as páginas lidas, os itens encontrados, as novidades, os repetidos e os erros. Cada pessoa vê só o que pertence às bases e aos estados que ela pode ver. O histórico fica guardado por 120 dias.
+
 ## Papéis
 
 | Quem | O que pode |
 |---|---|
 | **Você (administrador)** | Tudo: todas as bases, fontes, usuários, validade, bloqueio e senhas |
-| **Gestor** | Vê a própria base e cadastra ou edita as fontes dela |
-| **Leitor** | Só vê as novidades e as fontes da própria base (e só dos estados liberados, se você limitar) |
+| **Gestor** | Vê a própria base e cadastra, edita, testa e descobre instituições e seções dela |
+| **Leitor** | Vê as novidades, as seções e os relatórios da própria base (só dos estados liberados, se você limitar) e pode clicar em **Pesquisar** |
 
 Uma mesma pessoa pode ter acesso a mais de uma base. Basta criar outro acesso com o mesmo e-mail: a senha dela continua a mesma.
 
