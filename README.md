@@ -5,7 +5,7 @@ Sistema online, com o seu domínio, que vigia sites de instituições (SENAC, Fe
 - **Bases separadas:** cada cliente vê só a própria base. A separação é feita dentro do banco de dados, então não dá para burlar pela página.
 - **Fontes editáveis pelo painel:** você cadastra, edita, pausa e exclui os sites vigiados, sem mexer em código.
 - **Controle total dos acessos:** para cada pessoa você define senha, validade, base, estados liberados e papel. Você pode bloquear, renovar (+30 dias), trocar a senha ou remover quando quiser. Bloqueio e vencimento valem na hora.
-- **Robô automático** de hora em hora.
+- **Robô automático** de hora em hora, e botão **Pesquisar agora** no painel, para pesquisar uma base na hora sem entrar no GitHub.
 
 ## Custos
 
@@ -26,7 +26,7 @@ Se preferir um domínio próprio novo (por exemplo `radarcoletor.com.br`), basta
 
 ### 1. Supabase: criar o banco
 1. Crie uma conta em **supabase.com** e clique em **New project**. Use o nome `radar-coletor`, crie uma senha forte para o banco (guarde-a) e escolha a região **South America (São Paulo)**.
-2. Abra **SQL Editor → New query**, cole todo o conteúdo do arquivo `supabase/banco.sql` e clique em **Run**. Deve aparecer "Success".
+2. Abra **SQL Editor → New query**, cole todo o conteúdo do arquivo `supabase/banco.sql` e clique em **Run**. Deve aparecer "Success". Depois faça o mesmo com o arquivo `supabase/02-pesquisa-pelo-painel.sql`.
 3. Em **Authentication → Sign In / Providers → Email**, **desligue "Confirm email"** e salve. Assim, as contas que você cria no painel já funcionam na hora.
 4. Em **Project Settings → API Keys**, anote:
    - o **Project URL** (`https://xxxx.supabase.co`), que fica em Project Settings → Data API;
@@ -77,6 +77,30 @@ Na **primeira leitura** de cada fonte, o que já existia no site vira "base inic
 
 ---
 
+## Botão "Pesquisar agora"
+
+Qualquer pessoa com acesso válido a uma base pode pedir uma pesquisa daquela base pelo painel, sem entrar no GitHub. O painel mostra o andamento ("solicitada", "robô trabalhando", "concluída") e as novidades aparecem sozinhas no fim.
+
+**Como funciona, com segurança:**
+- O painel só faz o pedido ao banco.
+- O banco confere se a pessoa tem acesso válido àquela base. Quem não tem, ou está vencido ou bloqueado, é recusado.
+- Depois disso, o próprio banco avisa o GitHub para rodar o robô **só daquela base**.
+- O token do GitHub fica no **cofre do Supabase (Vault)**. Ele não aparece no site, e nenhum usuário consegue lê-lo, nem você pelo painel.
+- Dois cliques seguidos viram um pedido só.
+- Entre um pedido e outro da mesma base há um intervalo de 5 minutos (para o administrador não há limite).
+- Se o GitHub demorar a começar, a coleta automática da hora seguinte dá o pedido como atendido.
+
+**Configurar (uma vez):**
+1. Rode `supabase/02-pesquisa-pelo-painel.sql` no SQL Editor do Supabase.
+2. Crie um token no GitHub: foto do perfil → **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**.
+   - **Repository access:** *Only select repositories*, marcando só o repositório do Radar.
+   - **Permissions → Repository permissions:** **Actions: Read and write**. O resto fica sem acesso.
+   - **Validade:** por exemplo, 1 ano. Anote a data, porque, quando o token vencer, o painel avisa que ele foi recusado e basta gerar outro.
+3. No painel, vá na aba **Configurações**, preencha o repositório (`usuario/radar-coletor`), o ramo (`main`) e o token, e clique em **Salvar**.
+4. Teste: na aba **Novidades**, clique em **Pesquisar agora**.
+
+A coleta automática de hora em hora continua igual, para todas as bases ativas. O robô também mantém o GitHub sem desligar a tarefa automática por inatividade.
+
 ## Papéis
 
 | Quem | O que pode |
@@ -86,6 +110,9 @@ Na **primeira leitura** de cada fonte, o que já existia no site vira "base inic
 | **Leitor** | Só vê as novidades e as fontes da própria base (e só dos estados liberados, se você limitar) |
 
 Uma mesma pessoa pode ter acesso a mais de uma base. Basta criar outro acesso com o mesmo e-mail: a senha dela continua a mesma.
+
+## Conferir se o robô está coletando
+No GitHub, vá em **Actions** e clique numa execução de **Coletar novidades**. O **resumo** mostra uma tabela com cada fonte: situação, itens encontrados, novidades e o motivo de cada erro. A execução só fica vermelha se **nenhuma** fonte funcionou, o que indica um problema geral, como uma chave errada. No painel, a mesma informação fica na aba **Fontes**.
 
 ## Fonte com erro? O que fazer
 

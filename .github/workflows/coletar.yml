@@ -1,12 +1,31 @@
 name: Coletar novidades
 
+run-name: ${{ github.event_name == 'schedule' && 'Coleta automática (todas as bases)' || (inputs.base_id != '' && 'Pesquisa pelo painel (uma base)' || 'Coleta manual (todas as bases)') }}
+
 on:
   schedule:
     - cron: "17 * * * *"   # de hora em hora (minuto 17, horário UTC)
-  workflow_dispatch:        # botão "Run workflow" para rodar na hora
+  workflow_dispatch:        # botão "Run workflow" e botão "Pesquisar agora" do painel
+    inputs:
+      base_id:
+        description: "Base a pesquisar (vazio = todas)"
+        required: false
+        default: ""
+        type: string
+      pedido_id:
+        description: "Registro da pesquisa (preenchido pelo painel)"
+        required: false
+        default: ""
+        type: string
 
+permissions:
+  contents: read
+  actions: write   # só para o passo que mantém a coleta automática ligada
+
+# Uma fila por base: pesquisas de bases diferentes não se atrapalham
+# e a coleta automática não cancela pedidos do painel.
 concurrency:
-  group: coleta
+  group: coleta-${{ inputs.base_id || 'todas' }}
   cancel-in-progress: false
 
 jobs:
@@ -22,4 +41,15 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          BASE_ID: ${{ inputs.base_id }}
+          PEDIDO_ID: ${{ inputs.pedido_id }}
         run: python -I robo/coletar.py
+
+      # O GitHub desliga tarefas agendadas de repositórios sem alterações por 60 dias.
+      # Como o robô grava no banco (e não no repositório), este passo mantém a coleta ligada.
+      - name: Manter a coleta automática ligada
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/coletar.yml/enable" --silent

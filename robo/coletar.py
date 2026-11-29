@@ -8,6 +8,9 @@ banco só o que é novo. Usa apenas a biblioteca padrão do Python.
 Variáveis de ambiente (no GitHub ficam em Settings → Secrets):
   SUPABASE_URL           endereço do projeto (https://xxxx.supabase.co)
   SUPABASE_SERVICE_KEY   chave secreta (service_role / secret) — nunca no site
+Opcionais (vêm do botão "Pesquisar agora" do painel):
+  BASE_ID                pesquisa só esta base
+  PEDIDO_ID              registro da pesquisa na tabela coletas
 """
 from __future__ import annotations
 
@@ -412,18 +415,97 @@ def banco(metodo: str, caminho: str, corpo=None, prefer: str | None = None):
         raise RuntimeError(f"banco respondeu {e.code} em {metodo} {caminho.split('?')[0]}: {e.read().decode()[:300]}") from None
 
 
+UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+
+class Registro:
+    """Anota no banco (tabela coletas) o andamento e o resultado da pesquisa.
+    Se a tabela ainda não existir (parte 2 do banco não instalada), só avisa
+    e a coleta segue normalmente."""
+
+    def __init__(self, pedido_id: str | None, base_id: str | None):
+        self.id = pedido_id
+        self.base_id = base_id
+        self.ativo = True
+        self.inicio = agora()
+        run = os.environ.get("GITHUB_RUN_ID")
+        self.url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{os.environ.get('GITHUB_REPOSITORY')}/actions/runs/{run}" if run else None
+
+    def _salvar(self, campos: dict):
+        if not self.ativo or not self.id:
+            return
+        try:
+            banco("PATCH", f"coletas?id=eq.{self.id}", campos, prefer="return=minimal")
+        except Exception as e:  # noqa: BLE001
+            print("Aviso: não consegui registrar o andamento:", e)
+
+    def comecar(self, total: int):
+        campos = {"status": "executando", "iniciado_em": self.inicio, "fontes_total": total, "execucao_url": self.url}
+        if self.id:
+            self._salvar(campos)
+            return
+        try:  # coleta automática: cria o próprio registro
+            r = banco("POST", "coletas?select=id", {"origem": "automatica", "base_id": None, **campos},
+                      prefer="return=representation")
+            self.id = r[0]["id"] if r else None
+        except Exception as e:  # noqa: BLE001
+            self.ativo = False
+            print("Aviso: tabela de pesquisas indisponível (rode supabase/02-pesquisa-pelo-painel.sql). Coleta segue normal.", str(e)[:150])
+
+    def terminar(self, ok: int, erro: int, novos: int, mensagem: str | None = None, status: str = "concluida"):
+        self._salvar({"status": status, "concluido_em": agora(), "fontes_ok": ok, "fontes_erro": erro,
+                      "novos": novos, "mensagem": mensagem})
+
+    def atender_pendentes(self, por_base: dict):
+        """Na coleta automática, pedidos manuais que ficaram parados (ex.: GitHub
+        demorou) são dados como atendidos com o resultado da base."""
+        if not self.ativo or self.base_id:
+            return
+        try:
+            pend = banco("GET", f"coletas?select=id,base_id&status=eq.pendente&origem=eq.manual&criado_em=lt.{urllib.parse.quote(self.inicio)}")
+            for p in pend or []:
+                r = por_base.get(p["base_id"])
+                if not r:
+                    continue
+                banco("PATCH", f"coletas?id=eq.{p['id']}", {
+                    "status": "concluida", "iniciado_em": self.inicio, "concluido_em": agora(),
+                    "fontes_total": r["ok"] + r["erro"], "fontes_ok": r["ok"], "fontes_erro": r["erro"], "novos": r["novos"],
+                    "mensagem": "Atendida pela coleta automática.", "execucao_url": self.url}, prefer="return=minimal")
+        except Exception as e:  # noqa: BLE001
+            print("Aviso: não consegui atualizar pedidos pendentes:", e)
+
+
+def resumo_github(linhas: list[str]):
+    caminho = os.environ.get("GITHUB_STEP_SUMMARY")
+    if caminho:
+        with open(caminho, "a", encoding="utf-8") as f:
+            f.write("\n".join(linhas) + "\n")
+
+
 def main() -> int:
     if not SUPABASE_URL or not SUPABASE_CHAVE:
         print("Faltam SUPABASE_URL e SUPABASE_SERVICE_KEY (no GitHub: Settings → Secrets and variables → Actions).")
         return 1
 
+    base_id = (os.environ.get("BASE_ID") or "").strip() or None
+    pedido_id = (os.environ.get("PEDIDO_ID") or "").strip() or None
+    if (base_id and not UUID.match(base_id)) or (pedido_id and not UUID.match(pedido_id)):
+        print("Pedido inválido (base_id/pedido_id fora do formato).")
+        return 1
+    reg = Registro(pedido_id, base_id)
+    print("Pesquisa pelo painel — só uma base." if base_id else "Coleta automática — todas as bases ativas.")
+
+    filtro = f"&base_id=eq.{base_id}" if base_id else ""
     try:
-        fontes = banco("GET", "fontes?select=*,bases!inner(ativa)&ativa=eq.true&bases.ativa=eq.true&order=nome")
+        fontes = banco("GET", f"fontes?select=*,bases!inner(ativa,nome)&ativa=eq.true&bases.ativa=eq.true{filtro}&order=nome")
     except Exception as e:  # noqa: BLE001
         print(f"Não consegui ler o banco. Confira SUPABASE_URL e SUPABASE_SERVICE_KEY nos Secrets do GitHub.\nDetalhe: {e}")
+        reg.terminar(0, 0, 0, "O robô não conseguiu ler o banco de dados.", status="erro")
         return 1
+    reg.comecar(len(fontes))
     if not fontes:
-        print("Nenhuma fonte ativa cadastrada. Cadastre fontes pelo painel.")
+        print("Nenhuma fonte ativa para pesquisar.")
+        reg.terminar(0, 0, 0, "Nenhuma fonte ativa para pesquisar.")
         return 0
 
     with ThreadPoolExecutor(TRABALHOS_SIMULTANEOS) as pool:
@@ -431,6 +513,8 @@ def main() -> int:
 
     momento = agora()
     total_novos = falhas = 0
+    por_base: dict = {}
+    tabela = ["| Fonte | Base | Situação | Encontrados | Novos | Observação |", "|---|---|---|---|---|---|"]
     for fonte, r in zip(fontes, resultados):
         primeira = fonte.get("primeira_coleta") is None
         novos = 0
@@ -465,21 +549,39 @@ def main() -> int:
             banco("PATCH", f"fontes?id=eq.{fonte['id']}", status, prefer="return=minimal")
         except Exception as e:  # noqa: BLE001
             r["situacao"], r["mensagem"] = "erro", f"falha ao gravar: {e}"
-        if r["situacao"] != "ok":
+        ok = r["situacao"] == "ok"
+        if not ok:
             falhas += 1
-        if not primeira:
-            total_novos += novos
-        sinal = "OK " if r["situacao"] == "ok" else "ERRO"
-        print(f"[{sinal}] {fonte['nome'][:45]:<45} {r['metodo'] or '-':<6} encontrados={len(r['itens']):<4} novos={novos:<4}{' (1ª leitura)' if primeira and r['situacao']=='ok' else ''} {r['mensagem']}")
+        novos_contados = 0 if primeira else novos
+        total_novos += novos_contados
+        b = por_base.setdefault(fonte["base_id"], {"ok": 0, "erro": 0, "novos": 0})
+        b["ok" if ok else "erro"] += 1
+        b["novos"] += novos_contados
+        sinal = "OK " if ok else "ERRO"
+        obs = (r["mensagem"] or ("1ª leitura (vira base inicial)" if primeira and ok else "")).replace("|", "/")
+        print(f"[{sinal}] {fonte['nome'][:45]:<45} {r['metodo'] or '-':<6} encontrados={len(r['itens']):<4} novos={novos:<4}{' (1ª leitura)' if primeira and ok else ''} {r['mensagem']}")
+        tabela.append(f"| {fonte['nome']} | {(fonte.get('bases') or {}).get('nome', '')} | {'✅ OK' if ok else '❌ Erro'} | {len(r['itens'])} | {novos_contados} | {obs[:160]} |")
 
-    limite = datetime.fromtimestamp(time.time() - DIAS_GUARDADOS * 86400, timezone.utc).isoformat(timespec="seconds")
-    try:
-        banco("DELETE", f"itens?visto_em=lt.{urllib.parse.quote(limite)}", prefer="return=minimal")
-    except Exception as e:  # noqa: BLE001
-        print("Aviso: limpeza de itens antigos falhou:", e)
+    if not base_id:
+        limite = datetime.fromtimestamp(time.time() - DIAS_GUARDADOS * 86400, timezone.utc).isoformat(timespec="seconds")
+        try:
+            banco("DELETE", f"itens?visto_em=lt.{urllib.parse.quote(limite)}", prefer="return=minimal")
+        except Exception as e:  # noqa: BLE001
+            print("Aviso: limpeza de itens antigos falhou:", e)
 
+    ok_total = len(fontes) - falhas
+    todas_falharam = ok_total == 0
+    msg = (f"{total_novos} novidade(s) em {ok_total} fonte(s) lida(s)" + (f"; {falhas} fonte(s) com erro (veja a aba Fontes)." if falhas else "."))
+    if todas_falharam:
+        msg = "Nenhuma fonte pôde ser lida. Veja as mensagens na aba Fontes."
+    reg.terminar(ok_total, falhas, total_novos, msg, status="erro" if todas_falharam else "concluida")
+    reg.atender_pendentes(por_base)
+
+    titulo = "Pesquisa pelo painel" if base_id else "Coleta automática"
+    resumo_github([f"## {titulo}", "", f"**Fontes:** {len(fontes)} · **OK:** {ok_total} · **Com erro:** {falhas} · **Novidades:** {total_novos}", "", *tabela])
     print(f"\nFontes: {len(fontes)} | com erro: {falhas} | novidades nesta passagem: {total_novos}")
-    return 0
+    # Fica vermelho no GitHub só se NENHUMA fonte funcionou (sinal de problema geral).
+    return 1 if todas_falharam else 0
 
 
 if __name__ == "__main__":

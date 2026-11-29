@@ -73,6 +73,22 @@
   .grade .inteiro{grid-column:1/-1}
   .rodape{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
   .dica{font-size:12px;color:var(--suave);margin-top:4px}
+  .pesquisa{background:#fff;border:1px solid var(--linha);border-radius:12px;padding:12px 14px;margin-bottom:14px;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+  .pesquisa .titulo-p{font-weight:700;margin-right:4px}
+  .pesquisa select{width:auto;min-width:180px}
+  .pesquisa .ultima{font-size:12px;color:var(--suave);flex-basis:100%}
+  .andamento{flex-basis:100%;border-radius:10px;padding:10px 12px;font-size:14px;background:#eef4ff;color:#1e3a8a;display:flex;gap:10px;align-items:flex-start}
+  .andamento.ok{background:#ecfdf3;color:#05603a}.andamento.erro{background:#fef3f2;color:#b42318}.andamento.espera{background:#fffaeb;color:#93370d}
+  .andamento small{display:block;opacity:.85;margin-top:2px}
+  .andamento a{color:inherit}
+  .girando{width:16px;height:16px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:gira .8s linear infinite;flex:none;margin-top:2px}
+  @keyframes gira{to{transform:rotate(360deg)}}
+  .passos{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;font-size:12px}
+  .passos span{padding:2px 8px;border-radius:999px;background:rgba(255,255,255,.7);opacity:.55}
+  .passos span.feito{opacity:1;font-weight:600}
+  .config{background:#fff;border:1px solid var(--linha);border-radius:12px;padding:18px;max-width:640px}
+  .config h2{margin:0 0 4px;font-size:17px}
+  .config ol{padding-left:18px;font-size:13px;color:#475467;margin:8px 0}
   #aviso{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#1d2330;color:#fff;padding:10px 16px;border-radius:8px;font-size:14px;z-index:99;max-width:92vw}
   @media (max-width:640px){.grade{grid-template-columns:1fr}.cel-esconde{display:none}.barra select{flex:1 1 45%}}
 </style>
@@ -123,9 +139,19 @@
       <button data-aba="fontes">Fontes</button>
       <button data-aba="bases" data-admin>Bases</button>
       <button data-aba="usuarios" data-admin>Usuários</button>
+      <button data-aba="config" data-admin>Configurações</button>
     </nav>
   </header>
   <main>
+    <!-- PESQUISAR AGORA (aparece em Novidades e Fontes) -->
+    <section class="pesquisa" id="pesquisa" hidden>
+      <span class="titulo-p">Pesquisar agora</span>
+      <select id="p-base" aria-label="Base a pesquisar"></select>
+      <button class="btn prim" id="p-botao">Pesquisar agora</button>
+      <div class="ultima" id="p-ultima"></div>
+      <div class="andamento" id="p-andamento" hidden></div>
+    </section>
+
     <!-- NOVIDADES -->
     <section id="aba-novidades">
       <div class="resumo" id="n-resumo"></div>
@@ -181,6 +207,24 @@
         <tbody id="u-tabela"></tbody>
       </table></div>
       <p class="dica">Bloquear ou vencer o prazo corta o acesso na hora. Validade em branco = sem prazo.</p>
+    </section>
+    <!-- CONFIGURAÇÕES (só administrador) -->
+    <section id="aba-config" hidden>
+      <form class="config" id="form-config">
+        <h2>Ligação com o GitHub (botão "Pesquisar agora")</h2>
+        <p class="dica" id="c-situacao">Carregando…</p>
+        <label>Repositório (usuario/repositorio)</label><input id="c-repo" required placeholder="jgvveiga-commits/radar-coletor">
+        <label>Ramo</label><input id="c-ramo" placeholder="main">
+        <label>Token do GitHub</label><input id="c-token" type="password" autocomplete="off" placeholder="github_pat_...">
+        <div class="dica">Fica guardado no cofre do Supabase e nunca volta para a tela. Deixe em branco para manter o token atual.</div>
+        <ol>
+          <li>No GitHub: foto do perfil → <b>Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token</b>.</li>
+          <li>Em <b>Repository access</b>, escolha <b>Only select repositories</b> e marque só o repositório do Radar.</li>
+          <li>Em <b>Permissions → Repository permissions</b>, coloque <b>Actions: Read and write</b> (o resto fica sem acesso).</li>
+          <li>Escolha a validade (ex.: 1 ano), gere, copie e cole aqui. Anote a data para renovar.</li>
+        </ol>
+        <div class="rodape"><button class="btn prim">Salvar</button></div>
+      </form>
     </section>
   </main>
 </section>

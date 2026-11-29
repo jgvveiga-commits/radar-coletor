@@ -37,6 +37,7 @@ function traduzErro(e) {
   if (/duplicate key.*base_id_url/i.test(m)) return 'Essa base já tem uma fonte com esse endereço.';
   if (/duplicate key.*user_id_base_id/i.test(m)) return 'Essa pessoa já tem acesso a essa base. Edite o acesso existente.';
   if (/check constraint.*url/i.test(m)) return 'Endereço inválido. Use o endereço completo, começando com https://';
+  if (/Could not find the function|PGRST202|relation .*coletas.* does not exist/i.test(m)) return 'O banco ainda não tem a atualização da pesquisa pelo painel. O administrador precisa rodar o arquivo supabase/02-pesquisa-pelo-painel.sql.';
   if (/rate limit/i.test(m)) return 'Muitas tentativas seguidas. Aguarde alguns minutos.';
   if (/Password should be/i.test(m)) return 'Senha fraca: use pelo menos 8 caracteres.';
   return m;
@@ -136,6 +137,7 @@ async function iniciarDeVerdade() {
   mostrarTela('tela-app');
   await carregarFontes();
   carregarNovidades(true);
+  prepararPesquisa();
 }
 
 async function carregarBases() {
@@ -143,13 +145,15 @@ async function carregarBases() {
   const lista = E.bases.map(b => [b.id, b.nome + (b.ativa ? '' : ' (desativada)')]);
   opcoes('n-base', lista, 'Todas as bases'); opcoes('f-base', lista, 'Todas as bases'); opcoes('u-base', lista, 'Todas as bases');
   $('n-base').hidden = E.bases.length < 2; $('f-base').hidden = E.bases.length < 2;
+  opcoes('p-base', E.bases.filter(b => b.ativa).map(b => [b.id, b.nome]));
 }
 
 // ---------- abas ----------
 document.querySelectorAll('#abas button').forEach(b => b.onclick = () => {
   document.querySelectorAll('#abas button').forEach(x => x.classList.toggle('ativa', x === b));
-  ['novidades', 'fontes', 'bases', 'usuarios'].forEach(a => $('aba-' + a).hidden = a !== b.dataset.aba);
-  ({ novidades: () => carregarNovidades(true), fontes: carregarFontes, bases: carregarBasesAba, usuarios: carregarUsuarios })[b.dataset.aba]();
+  ['novidades', 'fontes', 'bases', 'usuarios', 'config'].forEach(a => $('aba-' + a).hidden = a !== b.dataset.aba);
+  $('pesquisa').hidden = !PESQ.disponivel || !['novidades', 'fontes'].includes(b.dataset.aba);
+  ({ novidades: () => carregarNovidades(true), fontes: carregarFontes, bases: carregarBasesAba, usuarios: carregarUsuarios, config: carregarConfig })[b.dataset.aba]();
 });
 
 // ---------- novidades ----------
@@ -402,6 +406,156 @@ $('form-usuario').addEventListener('submit', async ev => {
     $('d-usuario').close(); carregarUsuarios();
   } catch (e) { aviso(traduzErro(e), true); }
   finally { botao.disabled = false; }
+});
+
+// ---------- pesquisar agora ----------
+// O painel só pede ao banco; o banco confere o acesso e avisa o GitHub.
+// Nenhuma chave secreta passa pelo navegador.
+const PESQ = { disponivel: false, pedido: null, timer: null, inicio: 0 };
+const CHAVE_PEDIDO = 'radar-pedido-ativo';
+
+async function prepararPesquisa() {
+  PESQ.disponivel = $('p-base').options.length > 0;
+  $('pesquisa').hidden = !PESQ.disponivel || $('aba-novidades').hidden && $('aba-fontes').hidden;
+  if (!PESQ.disponivel) return;
+  $('p-base').hidden = $('p-base').options.length < 2;
+  if ($('n-base').value && [...$('p-base').options].some(o => o.value === $('n-base').value)) $('p-base').value = $('n-base').value;
+  await mostrarUltima();
+  const guardado = sessionStorage.getItem(CHAVE_PEDIDO);
+  if (guardado) acompanhar(guardado);
+}
+$('p-base').addEventListener('change', () => { if (!PESQ.pedido) mostrarUltima(); });
+$('n-base').addEventListener('change', () => {
+  if (!PESQ.pedido && $('n-base').value && [...$('p-base').options].some(o => o.value === $('n-base').value)) { $('p-base').value = $('n-base').value; mostrarUltima(); }
+});
+
+async function mostrarUltima() {
+  const base = $('p-base').value;
+  if (!base) return;
+  const { data, error } = await sb.from('coletas').select('origem,status,criado_em,concluido_em,novos,fontes_ok,fontes_erro')
+    .or(`base_id.eq.${base},base_id.is.null`).in('status', ['concluida', 'erro']).order('criado_em', { ascending: false }).limit(1);
+  if (error) {
+    if (/does not exist|PGRST205|schema cache/i.test(error.message || '')) {
+      PESQ.disponivel = E.admin;          // banco sem a atualização: só o admin vê o aviso
+      $('pesquisa').hidden = !E.admin;
+      $('p-ultima').textContent = 'Para ativar este botão, rode o arquivo supabase/02-pesquisa-pelo-painel.sql no Supabase (veja o README).';
+      $('p-botao').disabled = true;
+    }
+    return;
+  }
+  $('p-botao').disabled = !!PESQ.pedido;
+  const u = data && data[0];
+  $('p-ultima').textContent = u
+    ? `Última pesquisa: ${quando(u.concluido_em || u.criado_em)} (${u.origem === 'automatica' ? 'automática' : 'pelo painel'})` +
+      (u.status === 'concluida' && u.novos != null ? ` · ${u.novos} novidade(s)` : u.status === 'erro' ? ' · terminou com erro' : '') +
+      ' · A coleta automática roda de hora em hora.'
+    : 'Ainda não houve pesquisa nesta base. A coleta automática roda de hora em hora.';
+}
+
+$('p-botao').onclick = async () => {
+  const base = $('p-base').value;
+  if (!base) return;
+  $('p-botao').disabled = true;
+  try {
+    const id = await q(sb.rpc('solicitar_coleta', { base }));
+    sessionStorage.setItem(CHAVE_PEDIDO, id);
+    acompanhar(id, true);
+  } catch (e) {
+    $('p-botao').disabled = false;
+    desenharAndamento({ status: 'erro', mensagem: traduzErro(e) }, true);
+  }
+};
+
+function acompanhar(id, novo = false) {
+  clearTimeout(PESQ.timer);
+  PESQ.pedido = id; PESQ.inicio = Date.now();
+  $('p-botao').disabled = true;
+  if (novo) desenharAndamento({ status: 'pendente', criado_em: new Date().toISOString() });
+  const passo = async () => {
+    let c;
+    try { c = await q(sb.rpc('acompanhar_coleta', { pedido: id })); }
+    catch (e) {
+      if (/não encontrada/i.test(e.message || '')) { encerrarAcompanhamento(); $('p-andamento').hidden = true; return; }
+      PESQ.timer = setTimeout(passo, 8000); return;   // falha de rede passageira: tenta de novo
+    }
+    if (c.base_id && [...$('p-base').options].some(o => o.value === c.base_id)) $('p-base').value = c.base_id;
+    desenharAndamento(c);
+    if (c.status === 'concluida' || c.status === 'erro') {
+      encerrarAcompanhamento();
+      if (c.status === 'concluida') { await carregarFontes(); carregarNovidades(true); }
+      mostrarUltima();
+      return;
+    }
+    const minutos = (Date.now() - new Date(c.criado_em).getTime()) / 6e4;
+    if (minutos > 75) { encerrarAcompanhamento(); return; }   // a coleta automática atende o pedido
+    PESQ.timer = setTimeout(passo, c.status === 'executando' ? 4000 : 5000);
+  };
+  passo();
+}
+function encerrarAcompanhamento() {
+  clearTimeout(PESQ.timer); PESQ.pedido = null;
+  sessionStorage.removeItem(CHAVE_PEDIDO);
+  $('p-botao').disabled = false;
+}
+
+function desenharAndamento(c, soMensagem = false) {
+  const caixa = $('p-andamento'); caixa.hidden = false;
+  const desde = c.criado_em ? new Date(c.criado_em) : new Date();
+  const min = Math.max(0, Math.round((Date.now() - desde.getTime()) / 6e4));
+  const base = nomeBase(c.base_id || $('p-base').value);
+  let classe = '', titulo = '', detalhe = '', girando = false;
+  if (c.status === 'pendente') {
+    girando = true;
+    titulo = `Pesquisa de ${base} solicitada às ${fmt.format(desde).split(' ')[1] || ''}. Aguardando o robô começar…`;
+    detalhe = min >= 10
+      ? 'O GitHub está demorando para iniciar (isso às vezes acontece). Se não começar, a coleta automática da próxima hora atende este pedido.'
+      : 'Costuma começar em menos de 1 minuto.';
+    if (min >= 10) classe = 'espera';
+  } else if (c.status === 'executando') {
+    girando = true;
+    titulo = `Robô trabalhando: lendo ${c.fontes_total ?? ''} fonte(s) de ${base}…`;
+    detalhe = 'Leva de 1 a 3 minutos. Pode continuar usando o painel.';
+  } else if (c.status === 'concluida') {
+    classe = 'ok';
+    titulo = `Pesquisa concluída: ${c.novos ?? 0} novidade(s) encontrada(s) em ${base}.`;
+    detalhe = c.mensagem || '';
+  } else {
+    classe = 'erro';
+    titulo = soMensagem ? 'Não foi possível pedir a pesquisa.' : 'A pesquisa não foi concluída.';
+    detalhe = c.mensagem || '';
+  }
+  const passos = soMensagem ? null : el('div', { className: 'passos' },
+    ['Solicitada', 'Robô trabalhando', c.status === 'erro' ? 'Erro' : 'Concluída'].map((t, i) => {
+      const nivel = { pendente: 0, executando: 1, concluida: 2, erro: 2 }[c.status] ?? 0;
+      return el('span', { className: i <= nivel ? 'feito' : '', textContent: (i <= nivel ? '✓ ' : '') + t });
+    }));
+  caixa.className = 'andamento' + (classe ? ' ' + classe : '');
+  caixa.replaceChildren(
+    girando ? el('div', { className: 'girando' }) : el('div', { textContent: c.status === 'concluida' ? '✅' : '⚠️' }),
+    el('div', {}, el('div', { textContent: titulo }), detalhe ? el('small', { textContent: detalhe }) : null, passos,
+      E.admin && c.execucao_url ? el('small', {}, el('a', { href: c.execucao_url, target: '_blank', rel: 'noopener noreferrer', textContent: 'Ver execução no GitHub' })) : null));
+}
+
+// ---------- configurações (administrador) ----------
+async function carregarConfig() {
+  $('c-situacao').textContent = 'Carregando…';
+  try {
+    const st = await q(sb.rpc('admin_status_github'));
+    $('c-repo').value = st.repositorio || ''; $('c-ramo').value = st.ramo || 'main'; $('c-token').value = '';
+    $('c-situacao').textContent = st.configurado
+      ? `✅ Ligado ao repositório ${st.repositorio} (ramo ${st.ramo}). Atualizado em ${quando(st.atualizado_em)}.`
+      : '⚠️ Ainda não configurado: o botão "Pesquisar agora" não funciona até você salvar o token abaixo.';
+  } catch (e) { $('c-situacao').textContent = traduzErro(e); }
+}
+$('form-config').addEventListener('submit', async ev => {
+  ev.preventDefault();
+  const botao = ev.submitter; if (botao) botao.disabled = true;
+  try {
+    await q(sb.rpc('admin_configurar_github', { token: $('c-token').value, repositorio: $('c-repo').value, ramo: $('c-ramo').value }));
+    aviso('Configuração salva. Faça um teste com "Pesquisar agora" na aba Novidades.');
+    carregarConfig();
+  } catch (e) { aviso(traduzErro(e), true); }
+  finally { if (botao) botao.disabled = false; $('c-token').value = ''; }
 });
 
 // ---------- arranque ----------
