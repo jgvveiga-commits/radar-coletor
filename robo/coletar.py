@@ -3,7 +3,8 @@
 
 Para cada seção (fonte) ativa:
   1. lê a página (RSS, links da página, PDF; segue a paginação se configurado);
-  2. se a página só funciona com JavaScript ou bloqueia o robô, abre num navegador;
+  2. se a página só funciona com JavaScript, abre num navegador;
+     se o site BLOQUEIA o acesso (403 etc.), registra ERRO e não insiste;
   3. reconhece os itens (título, descrição, data, link) e a categoria;
   4. grava só o que é novo e não repete o mesmo link entre seções da mesma base;
   5. registra o resultado de CADA página no relatório da pesquisa.
@@ -186,6 +187,9 @@ def ler_paginas(html: str, url: str, cfg: dict, obter) -> tuple[list[dict], X.Le
         visitadas.add(X.url_canonica(prox))
         try:
             html, atual = obter(prox)
+        except L.SiteBloqueou:
+            obs.append(f"página {pag + 1}: o site bloqueou o acesso; paginação interrompida")
+            break
         except Exception as e:  # noqa: BLE001
             obs.append(f"página {pag + 1} não abriu ({str(e)[:80]})")
             break
@@ -268,10 +272,8 @@ def coletar_secao(fonte: dict) -> dict:
         if not r["itens"] and tipo == "auto" and (leitor.qtd_texto < 400 or (not leitor.links and leitor.qtd_texto < 1500)):
             r.update(precisa_js=True, motivo_js="a página quase não tem conteúdo sem JavaScript")
     except L.SiteBloqueou as e:
-        if tipo == "html":
-            r.update(situacao="erro", mensagem=str(e))
-        else:
-            r.update(precisa_js=True, motivo_js=str(e))
+        # Bloqueio de acesso: ERRO, sem tentar outro caminho para a mesma página.
+        r.update(situacao="erro", mensagem=str(e), precisa_js=False)
     except urllib.error.HTTPError as e:
         r.update(situacao="erro", mensagem=f"o site respondeu com erro {e.code}" + (" (endereço não existe mais?)" if e.code == 404 else ""))
     except urllib.error.URLError as e:
@@ -391,6 +393,10 @@ def descobrir(instituicao_id: str, reg: Registro) -> int:
         resp = L.baixar(site)
         sugestoes = X.descobrir_secoes(resp.texto, resp.url_final, ja)
         obs += resp.observacoes
+    except L.SiteBloqueou as e:
+        reg.terminar(0, 1, 0, f"{inst['nome']}: {e}", status="erro")
+        print(f"{inst['nome']}: {e}")
+        return 0
     except Exception as e:  # noqa: BLE001
         obs.append(f"leitura simples falhou ({str(e)[:80]})")
     if len(sugestoes) < 3:                 # menu montado por JavaScript? tenta com navegador
@@ -403,6 +409,8 @@ def descobrir(instituicao_id: str, reg: Registro) -> int:
                 obs.append("menu lido com navegador")
             else:
                 obs.append(nav.motivo_indisponivel or "")
+        except L.SiteBloqueou as e:
+            obs.append(str(e))
         except Exception as e:  # noqa: BLE001
             obs.append(f"navegador falhou ({str(e)[:80]})")
         finally:

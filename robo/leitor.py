@@ -1,11 +1,16 @@
 """Acesso às páginas: download comum e navegador de verdade (para JavaScript).
 
 - baixar(): download direto. Se o site recusar a conexão segura (servidores
-  antigos, como o do SENAC Acre) tenta de novo em modo compatível — o
-  certificado continua sendo verificado. Se o site bloquear o robô (403),
-  tenta de novo identificando-se como navegador.
+  antigos) tenta de novo em modo compatível — o certificado continua sendo
+  verificado.
 - Navegador: abre a página num Chromium (Playwright) e espera o conteúdo
-  carregar. Só é usado quando necessário e só se estiver instalado.
+  carregar. Usado só para páginas montadas por JavaScript, e só se instalado.
+
+BLOQUEIO DE ACESSO: se o site responder 401/403/429 (ou parecido) ou mostrar
+uma página de bloqueio (desafio anti-robô, captcha, "acesso negado"), o robô
+NÃO tenta contornar: não muda a identificação, não usa o navegador e não tenta
+outro caminho para a mesma página. Levanta SiteBloqueou, a seção fica com ERRO
+e a coleta segue com as outras fontes.
 """
 from __future__ import annotations
 
@@ -20,8 +25,6 @@ import zlib
 from dataclasses import dataclass, field
 
 AGENTE_ROBO = "RoboColetorUniversal/2.0 (+monitoramento de informacoes publicas)"
-AGENTE_NAVEGADOR = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                    "(KHTML, like Gecko) Chrome/131.0 Safari/537.36 RadarColetor/2.0")
 TEMPO_LIMITE = 25
 TAMANHO_MAX = 6_000_000
 TAMANHO_MAX_PDF = 15_000_000
@@ -39,8 +42,28 @@ class Resposta:
         return decodificar(self.bruto, self.tipo)
 
 
+CODIGOS_BLOQUEIO = {401, 403, 406, 429, 451}
+MSG_BLOQUEIO = "o site bloqueou o acesso{detalhe}. O robô não tenta contornar bloqueios."
+
+
 class SiteBloqueou(Exception):
-    """O site recusou o robô mesmo se identificando como navegador."""
+    """O site bloqueou o acesso. Não se insiste: a seção fica com ERRO."""
+
+    def __init__(self, detalhe: str = ""):
+        super().__init__(MSG_BLOQUEIO.format(detalhe=f" ({detalhe})" if detalhe else ""))
+
+
+_SINAIS_BLOQUEIO = [
+    "cf-browser-verification", "challenge-platform", "cf-chl-", "/cdn-cgi/challenge",
+    "attention required! | cloudflare", "just a moment...", "g-recaptcha", "h-captcha", "hcaptcha.com",
+    "<title>access denied", "<title>acesso negado", "<title>403 forbidden", "request unsuccessful. incapsula",
+]
+
+
+def parece_bloqueio(html: str) -> bool:
+    """Página de bloqueio entregue com código 200 (desafio anti-robô, captcha...)."""
+    inicio = (html or "")[:20000].lower()
+    return any(s in inicio for s in _SINAIS_BLOQUEIO)
 
 
 def _contexto_compativel() -> ssl.SSLContext:
@@ -81,19 +104,16 @@ def _erro_de_ssl(e: Exception) -> bool:
 def baixar(url: str, limite: int = TAMANHO_MAX) -> Resposta:
     obs: list[str] = []
     contexto = None
-    agente = AGENTE_ROBO
-    for tentativa in range(3):
+    for _tentativa in range(2):
         try:
-            r = _abrir(url, agente, contexto, limite)
+            r = _abrir(url, AGENTE_ROBO, contexto, limite)
             r.observacoes = obs
+            if not r.bruto[:5].startswith(b"%PDF") and parece_bloqueio(decodificar(r.bruto[:20000], r.tipo)):
+                raise SiteBloqueou("página de verificação anti-robô")
             return r
         except urllib.error.HTTPError as e:
-            if e.code in (401, 403, 406, 429) and agente == AGENTE_ROBO:
-                agente = AGENTE_NAVEGADOR
-                obs.append("site recusou o robô; tentou como navegador")
-                continue
-            if e.code in (401, 403, 406, 429):
-                raise SiteBloqueou(f"o site bloqueou o acesso (erro {e.code})") from None
+            if e.code in CODIGOS_BLOQUEIO:
+                raise SiteBloqueou(f"erro {e.code}") from None
             raise
         except (urllib.error.URLError, ssl.SSLError) as e:
             if contexto is None and _erro_de_ssl(e):
@@ -175,12 +195,13 @@ class Navegador:
         """Retorna (html, url_final) depois que a página carregou."""
         if not self.disponivel():
             raise RuntimeError(self.motivo_indisponivel)
-        ctx = self._browser.new_context(user_agent=AGENTE_NAVEGADOR, locale="pt-BR", ignore_https_errors=False)
+        # identificação padrão do navegador automatizado (sem se passar por pessoa)
+        ctx = self._browser.new_context(locale="pt-BR", ignore_https_errors=False)
         pagina = ctx.new_page()
         try:
             resp = pagina.goto(url, wait_until="domcontentloaded", timeout=40_000)
-            if resp is not None and resp.status in (401, 403, 429):
-                raise SiteBloqueou(f"o site bloqueou o acesso mesmo pelo navegador (erro {resp.status})")
+            if resp is not None and resp.status in CODIGOS_BLOQUEIO:
+                raise SiteBloqueou(f"erro {resp.status}")
             if resp is not None and resp.status >= 400:
                 raise RuntimeError(f"o site respondeu com erro {resp.status}")
             try:
@@ -189,7 +210,10 @@ class Navegador:
                 pass
             pagina.evaluate("window.scrollTo(0, document.body ? document.body.scrollHeight : 0)")
             pagina.wait_for_timeout(espera_ms)
-            return pagina.content(), pagina.url
+            html = pagina.content()
+            if parece_bloqueio(html):
+                raise SiteBloqueou("página de verificação anti-robô")
+            return html, pagina.url
         finally:
             ctx.close()
 

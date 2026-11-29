@@ -59,7 +59,7 @@ Nenhuma chave secreta fica no navegador. O painel usa só a chave pública; as r
 
 | Arquivo | Papel |
 |---|---|
-| `leitor.py` | Acesso à rede. Download com modo de conexão segura compatível (servidores antigos; o certificado continua sendo verificado) e nova tentativa como navegador quando o site recusa robôs. Também abre o **navegador Chromium** (Playwright) para páginas em JavaScript e respeita o robots.txt. |
+| `leitor.py` | Acesso à rede. Download com modo de conexão segura compatível (servidores antigos; o certificado continua sendo verificado). Também abre o **navegador Chromium** (Playwright) para páginas em JavaScript e respeita o robots.txt. **Não contorna bloqueios** (veja abaixo). |
 | `extrator.py` | Entende o conteúdo sem acessar a rede: links com título, descrição e data (pelo bloco onde o link está), RSS/Atom, PDF, paginação, **descoberta de seções** e **classificação por categoria**. |
 | `coletar.py` | Orquestra o trabalho. Na fase 1, lê as páginas em paralelo; na fase 2, abre num navegador as que precisam. Depois grava sem repetir e escreve o relatório por página. |
 
@@ -67,7 +67,14 @@ Fluxo de uma seção com `tipo=auto`:
 1. Se já tem RSS conhecido, usa o RSS.
 2. Se não, baixa a página. Se ela for um feed, lê como feed. Se não, lê os links, aplicando área, filtros e paginação.
 3. Na página inicial sem filtros, usa o RSS anunciado quando existir.
-4. Se não achou nada e a página quase não tem texto, ou se bloqueou o robô, ou se recusou a conexão, a seção vai para o navegador.
+4. Se não achou nada e a página quase não tem texto (página montada por JavaScript), ou se a conexão segura foi recusada, a seção vai para o navegador.
+
+**Bloqueio de acesso:** se o site responde 401, 403, 406, 429 ou 451, ou entrega uma página de bloqueio (desafio anti-robô, captcha ou "acesso negado"), o robô **não insiste**:
+- não muda a identificação;
+- não usa o navegador;
+- não tenta outro caminho para a mesma página.
+
+A seção fica com **ERRO** e a mensagem "o site bloqueou o acesso", e a coleta segue com as outras fontes. Se o bloqueio acontecer numa página seguinte da paginação, a paginação para ali e o que já foi lido é mantido.
 5. Aplica as palavras-chave e decide a situação: `ok`, `vazia` ou `erro`.
 
 **Não repetir:** dentro da mesma seção, vale a chave única `(fonte_id, chave)`. Entre seções da mesma base, vale o `hash_url`: um link já guardado por outra seção é contado como "repetido" e não é gravado de novo.
@@ -111,7 +118,7 @@ Todas podem ser rodadas de novo sem efeito colateral.
   - paginação;
   - página em JavaScript (navegador real);
   - PDF com versão nova;
-  - site que bloqueia robôs;
+  - site que bloqueia robôs (vira ERRO, sem nova tentativa);
   - página sem itens ("vazia");
   - 404;
   - repetição entre seções;
