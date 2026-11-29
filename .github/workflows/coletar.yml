@@ -37,10 +37,10 @@ permissions:
   contents: read
   actions: write   # só para o passo que mantém a coleta automática ligada
 
-# Uma fila por base: pesquisas de bases diferentes não se atrapalham
-# e a coleta automática não cancela pedidos do painel.
+# Cada pedido do painel tem a sua própria fila: um pedido nunca cancela ou
+# segura outro. As coletas automáticas ficam numa fila só delas.
 concurrency:
-  group: coleta-${{ inputs.base_id || 'todas' }}
+  group: coleta-${{ inputs.pedido_id || 'automatica' }}
   cancel-in-progress: false
 
 jobs:

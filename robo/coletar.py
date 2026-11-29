@@ -163,7 +163,10 @@ def _novo_resultado(fonte: dict) -> dict:
 def ler_paginas(html: str, url: str, cfg: dict, obter) -> tuple[list[dict], X.LeitorHTML, int, list[str]]:
     """Lê a página e, se configurado, as seguintes (paginação)."""
     max_pag = max(1, min(int(cfg.get("max_paginas") or 1), LIMITE_PAGINAS))
-    leitor = X.ler_html(html, cfg.get("area"))
+    # Com "Só links que contenham", o próprio filtro já separa o que interessa:
+    # a página é lida inteira (inclusive blocos que parecem menu).
+    inteira = bool(cfg.get("incluir"))
+    leitor = X.ler_html(html, cfg.get("area"), incluir_menus=inteira)
     primeira, obs = leitor, []
     itens, vistos = [], set()
     visitadas = {X.url_canonica(url)}
@@ -193,7 +196,7 @@ def ler_paginas(html: str, url: str, cfg: dict, obter) -> tuple[list[dict], X.Le
         except Exception as e:  # noqa: BLE001
             obs.append(f"página {pag + 1} não abriu ({str(e)[:80]})")
             break
-        leitor = X.ler_html(html, cfg.get("area"))
+        leitor = X.ler_html(html, cfg.get("area"), incluir_menus=inteira)
         pag += 1
         if juntar(X.itens_dos_links(leitor, atual, cfg)) == 0:
             break

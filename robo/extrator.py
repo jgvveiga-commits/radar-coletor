@@ -124,7 +124,21 @@ def bate_filtro(texto: str, padroes: list[str]) -> bool:
 
 AREAS_IGNORADAS = {"nav", "header", "footer", "aside", "form", "select"}
 SEMPRE_IGNORADAS = {"script", "style", "noscript", "template", "svg"}
-CLASSES_MENU = re.compile(r"(^|[\s_-])(menu|navbar|nav|rodape|footer|header|cabecalho|breadcrumb|social|redes|cookie|lgpd|skip|pagination|paginacao)([\s_-]|$)", re.I)
+# Menus, cabeçalho e rodapé do SITE (não de um card): a classe inteira tem que ser
+# um desses nomes ou começar com eles ("menu-principal", "site-header"...).
+# "card-header", "accordion-header", "panel-heading" etc. NÃO contam: listas de
+# editais costumam ficar dentro desses blocos.
+_MENU_EXATO = re.compile(r"^(menu|menus|navbar|nav|navigation|navegacao|rodape|footer|header|cabecalho|topo|breadcrumbs?|social|redes|redes-sociais|cookies?|lgpd|skip|skip-link|pagination|paginacao|sidebar)$", re.I)
+_MENU_INICIO = re.compile(r"^(menu-|menu_|main-menu|main-nav|navbar-|nav-|site-header|site-footer|site-nav|header-|footer-|rodape-|cabecalho-|topo-|breadcrumb|social-|redes-|cookie|lgpd|skip-)", re.I)
+
+
+class _ClassesMenu:
+    @staticmethod
+    def search(classes: str) -> bool:
+        return any(_MENU_EXATO.match(t) or _MENU_INICIO.match(t) for t in classes.split())
+
+
+CLASSES_MENU = _ClassesMenu()
 BLOCOS = {"article", "li", "tr", "dd", "section"}
 CLASSES_BLOCO = re.compile(r"(card|item|post|noticia|news|curso|course|evento|box|entry|resultado|vaga|edital)", re.I)
 TAGS_VAZIAS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}

@@ -42,7 +42,8 @@ Nenhuma chave secreta fica no navegador. O painel usa só a chave pública; as r
 
 ```json
 {
-  "incluir": "/cursos/, edital",      // só links que contenham (re:... = expressão regular)
+  "incluir": "/cursos/, edital",      // só links que contenham (re:... = expressão regular);
+                                      // com este filtro a página é lida inteira, até blocos que parecem menu
   "excluir": "/tag/, login",          // ignora links que contenham
   "area": "#conteudo",                // só dentro desta parte da página (#id, .classe ou tag)
   "max_paginas": 3,                   // segue a paginação (botão "Próxima") até N páginas

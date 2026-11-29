@@ -747,6 +747,26 @@ function atualizarFiltroInstituicao() {
   opcoes('n-inst', E.instituicoes.filter(i => !base || i.base_id === base).map(i => [i.id, i.nome]), 'Todas as instituições');
 }
 $('n-base').addEventListener('change', atualizarFiltroInstituicao);
+// A instituição escolhida para pesquisar e a do filtro de Novidades andam juntas.
+const temOpcao = (id, v) => [...$(id).options].some(o => o.value === v);
+$('p-inst').addEventListener('change', () => {
+  const v = $('p-inst').value;
+  if (temOpcao('n-inst', v) && $('n-inst').value !== v) { $('n-inst').value = v; carregarNovidades(true); }
+});
+$('n-inst').addEventListener('change', () => {
+  const v = $('n-inst').value;
+  if (temOpcao('p-inst', v)) $('p-inst').value = v;
+});
+// Mostra nas Novidades a instituição de uma pesquisa (e, se pedido, também os itens já conhecidos).
+function focarNovidades(instId, baseId, incluirConhecidos = false) {
+  if (baseId && temOpcao('n-base', baseId) && !$('n-base').hidden && $('n-base').value && $('n-base').value !== baseId) { $('n-base').value = baseId; }
+  atualizarFiltroInstituicao();
+  if (instId && temOpcao('n-inst', instId)) $('n-inst').value = instId;
+  if (instId && temOpcao('p-inst', instId)) $('p-inst').value = instId;
+  if (incluirConhecidos) { $('n-base-inicial').checked = true; $('n-periodo').value = '0'; }
+  if (incluirConhecidos && $('aba-novidades').hidden) document.querySelector('#abas button[data-aba="novidades"]').click();
+  else carregarNovidades(true);
+}
 $('n-base').addEventListener('change', () => {
   if (!PESQ.pedido && $('n-base').value && [...$('p-base').options].some(o => o.value === $('n-base').value)) { $('p-base').value = $('n-base').value; mostrarUltima(); }
 });
@@ -815,7 +835,12 @@ function acompanhar(id, novo = false) {
     desenharAndamento(c);
     if (c.status === 'concluida' || c.status === 'erro') {
       encerrarAcompanhamento();
-      if (c.status === 'concluida') { await carregarFontes(); carregarNovidades(true); if (!$('aba-relatorios').hidden) carregarRelatorios(); }
+      if (c.status === 'concluida') {
+        await carregarFontes();
+        const instId = c.instituicao_id || (c.fonte_id ? (E.fontes.find(f => f.id === c.fonte_id) || {}).instituicao_id : null);
+        if (c.modo !== 'descoberta' && instId) focarNovidades(instId, c.base_id); else carregarNovidades(true);
+        if (!$('aba-relatorios').hidden) carregarRelatorios();
+      }
       mostrarUltima();
       return;
     }
@@ -855,7 +880,8 @@ function desenharAndamento(c, soMensagem = false) {
     classe = 'ok';
     titulo = descoberta ? `Descoberta concluída: ${c.novos ?? 0} seção(ões) sugerida(s) para ${alvo}.`
       : `${fonte ? 'Teste concluído' : 'Pesquisa concluída'}: ${c.novos ?? 0} novidade(s) em ${alvo}.`;
-    detalhe = (c.mensagem || '') + (descoberta && c.novos ? ' As sugestões aparecem na aba Fontes, dentro da instituição.' : fonte || E.v3 ? ' Resultado de cada página na aba Relatórios.' : '');
+    detalhe = (c.mensagem || '') + (descoberta && c.novos ? ' As sugestões aparecem na aba Fontes, dentro da instituição.' : fonte || E.v3 ? ' Resultado de cada página na aba Relatórios.' : '')
+      + (!descoberta && !c.novos ? ' Nada novo desde a última leitura: a lista de Novidades mostra só o que é novo.' : '');
   } else {
     classe = 'erro';
     titulo = soMensagem ? `Não foi possível pedir: ${acao.toLowerCase()}.` : `${acao} não foi concluída.`;
@@ -866,10 +892,15 @@ function desenharAndamento(c, soMensagem = false) {
       const nivel = { pendente: 0, executando: 1, concluida: 2, erro: 2 }[c.status] ?? 0;
       return el('span', { className: i <= nivel ? 'feito' : '', textContent: (i <= nivel ? '✓ ' : '') + t });
     }));
+  const instAlvo = c.instituicao_id || (fonte ? fonte.instituicao_id : null);
+  const verConhecidos = c.status === 'concluida' && !descoberta && !c.novos
+    ? el('button', { className: 'btn peq', style: 'margin-top:6px', textContent: `Ver os itens já conhecidos${instAlvo ? ' de ' + nomeInstituicao(instAlvo) : ''}`,
+        on: { click: () => focarNovidades(instAlvo, c.base_id, true) } })
+    : null;
   caixa.className = 'andamento' + (classe ? ' ' + classe : '');
   caixa.replaceChildren(
     girando ? el('div', { className: 'girando' }) : el('div', { textContent: c.status === 'concluida' ? '✅' : '⚠️' }),
-    el('div', {}, el('div', { textContent: titulo }), detalhe ? el('small', { textContent: detalhe }) : null, passos,
+    el('div', {}, el('div', { textContent: titulo }), detalhe ? el('small', { textContent: detalhe }) : null, passos, verConhecidos,
       E.admin && c.execucao_url ? el('small', {}, el('a', { href: c.execucao_url, target: '_blank', rel: 'noopener noreferrer', textContent: 'Ver execução no GitHub' })) : null));
 }
 
