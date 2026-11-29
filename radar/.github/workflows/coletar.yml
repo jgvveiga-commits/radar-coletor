@@ -1,0 +1,25 @@
+name: Coletar novidades
+
+on:
+  schedule:
+    - cron: "17 * * * *"   # de hora em hora (minuto 17, horário UTC)
+  workflow_dispatch:        # botão "Run workflow" para rodar na hora
+
+concurrency:
+  group: coleta
+  cancel-in-progress: false
+
+jobs:
+  coletar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Rodar o robô
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: python -I robo/coletar.py

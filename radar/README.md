@@ -1,0 +1,105 @@
+# Radar Coletor
+
+Sistema online, com o seu domínio, que vigia sites de instituições (SENAC, Fecomércio, CDLs, FCDLs…) e mostra as novidades de cada uma.
+
+- **Bases separadas:** cada cliente vê só a própria base. A separação é feita dentro do banco de dados, então não dá para burlar pela página.
+- **Fontes editáveis pelo painel:** você cadastra, edita, pausa e exclui os sites vigiados, sem mexer em código.
+- **Controle total dos acessos:** para cada pessoa você define senha, validade, base, estados liberados e papel. Você pode bloquear, renovar (+30 dias), trocar a senha ou remover quando quiser. Bloqueio e vencimento valem na hora.
+- **Robô automático** de hora em hora.
+
+## Custos
+
+| Peça | Serviço | Custo |
+|---|---|---|
+| Banco de dados e login | Supabase (plano Free) | R$ 0 |
+| Robô de hora em hora | GitHub Actions (repositório público) | R$ 0 |
+| Hospedagem do painel | GitHub Pages | R$ 0 |
+| Domínio | Um subdomínio do domínio que você já tem, como `radar.brasilempautas.com` | R$ 0 |
+
+Se preferir um domínio próprio novo (por exemplo `radarcoletor.com.br`), basta registrá-lo e seguir o mesmo passo 5.
+
+**O repositório pode ser público?** Pode. O código não guarda senha nem dado de cliente: os dados ficam no Supabase, protegidos pelas regras do banco. A chave secreta fica escondida nos *Secrets* do GitHub.
+
+---
+
+## Passo a passo (uma vez só, cerca de 30 minutos)
+
+### 1. Supabase: criar o banco
+1. Crie uma conta em **supabase.com** e clique em **New project**. Use o nome `radar-coletor`, crie uma senha forte para o banco (guarde-a) e escolha a região **South America (São Paulo)**.
+2. Abra **SQL Editor → New query**, cole todo o conteúdo do arquivo `supabase/banco.sql` e clique em **Run**. Deve aparecer "Success".
+3. Em **Authentication → Sign In / Providers → Email**, **desligue "Confirm email"** e salve. Assim, as contas que você cria no painel já funcionam na hora.
+4. Em **Project Settings → API Keys**, anote:
+   - o **Project URL** (`https://xxxx.supabase.co`), que fica em Project Settings → Data API;
+   - a chave **publishable** (ou **anon**), que é a chave pública e vai no site;
+   - a chave **secret** (ou **service_role**), que é a chave secreta e vai **só** no GitHub. Nunca coloque essa no site.
+
+### 2. GitHub: enviar os arquivos
+1. Crie um repositório **público** chamado `radar-coletor`.
+2. Envie todos os arquivos desta pasta, incluindo a pasta `.github`.
+   - Se a pasta `.github` sumir: clique em **Add file → Create new file**, escreva o nome `.github/workflows/coletar.yml` e cole o conteúdo desse arquivo.
+3. Edite `docs/config.js` (clicando no lápis) e preencha o **Project URL** e a **chave pública**. Clique em **Commit**.
+
+### 3. GitHub: guardar a chave secreta do robô
+Vá em **Settings → Secrets and variables → Actions → New repository secret** e crie dois secrets:
+- `SUPABASE_URL` = o Project URL
+- `SUPABASE_SERVICE_KEY` = a chave **secret / service_role**
+
+### 4. Publicar o painel
+Vá em **Settings → Pages**. Em **Source**, escolha **Deploy from a branch**. Em **Branch**, escolha `main` e a pasta `/docs`, e salve. Em 1 ou 2 minutos, o painel abre em `https://SEU-USUARIO.github.io/radar-coletor/`.
+
+### 5. Seu domínio
+Exemplo com `radar.brasilempautas.com`:
+1. No painel de DNS do seu domínio (onde ele está registrado ou hospedado), crie um registro **CNAME**: nome `radar`, valor `SEU-USUARIO.github.io`.
+2. No GitHub, em **Settings → Pages → Custom domain**, digite `radar.brasilempautas.com` e salve. Quando aparecer a opção, marque **Enforce HTTPS** (o cadeado é grátis).
+3. No Supabase, em **Authentication → URL Configuration**:
+   - em **Site URL**, coloque `https://radar.brasilempautas.com`;
+   - em **Redirect URLs**, adicione esse mesmo endereço.
+
+   Isso faz o link de "esqueci minha senha" voltar para o seu domínio.
+
+### 6. Virar o dono da plataforma
+1. Crie a sua conta: no Supabase, vá em **Authentication → Users → Add user → Create new user**, informe seu e-mail e senha e marque **Auto Confirm User**.
+2. No **SQL Editor**, rode o comando abaixo trocando o e-mail:
+   ```sql
+   insert into public.administradores (user_id)
+   select id from auth.users where email = 'SEU-EMAIL@exemplo.com';
+   ```
+3. Entre no painel. Você vai ver as abas **Bases** e **Usuários**.
+
+### 7. Começar a usar
+1. Na aba **Bases**, crie "SENAC".
+2. Na aba **Fontes**, escolha a base SENAC no filtro e clique em **+ Pacote SENAC**. Isso cadastra as 29 fontes de uma vez: o Nacional, os 27 estados e o site de cursos gratuitos de Sergipe.
+3. No GitHub, vá em **Actions → Coletar novidades → Run workflow** para rodar a primeira coleta agora. Depois disso, ela roda sozinha de hora em hora.
+4. Na aba **Fontes**, veja quais sites deram erro. A mensagem explica o motivo (veja a tabela abaixo).
+5. Na aba **Usuários**, clique em **+ Novo acesso** e preencha nome, e-mail, senha inicial, base, validade e, se quiser, os estados liberados. Depois mande para a pessoa o endereço do painel, o e-mail e a senha.
+
+Na **primeira leitura** de cada fonte, o que já existia no site vira "base inicial" e não aparece como novidade. As novidades de verdade começam na passagem seguinte.
+
+---
+
+## Papéis
+
+| Quem | O que pode |
+|---|---|
+| **Você (administrador)** | Tudo: todas as bases, fontes, usuários, validade, bloqueio e senhas |
+| **Gestor** | Vê a própria base e cadastra ou edita as fontes dela |
+| **Leitor** | Só vê as novidades e as fontes da própria base (e só dos estados liberados, se você limitar) |
+
+Uma mesma pessoa pode ter acesso a mais de uma base. Basta criar outro acesso com o mesmo e-mail: a senha dela continua a mesma.
+
+## Fonte com erro? O que fazer
+
+| Mensagem | Solução |
+|---|---|
+| "não foi possível acessar" ou "erro 404" | O endereço mudou. Abra o site no navegador, copie o endereço certo e clique em **Editar** na fonte. |
+| "o site deve montar a tela por JavaScript" | Cadastre a página de **notícias** ou de **cursos** do site, ou o RSS (geralmente termina em `/feed`). |
+| "robots.txt" | O site pede para robôs não lerem aquela página. Use outra página do mesmo site. |
+
+Uma dica: cadastrar a página de cursos e a de notícias como fontes separadas costuma dar resultados melhores do que vigiar só a página inicial.
+
+## Bom saber
+- **Sessão:** ao fechar o navegador, a pessoa precisa entrar de novo. Isso é bom para computador compartilhado.
+- **"Esqueci minha senha":** o envio de e-mail grátis do Supabase tem um limite baixo, de poucos e-mails por hora. No dia a dia, é mais prático você usar **Trocar senha** na aba Usuários e informar a nova senha à pessoa.
+- **Itens antigos:** o robô apaga itens com mais de 365 dias, para o banco grátis não encher. Para mudar o prazo, crie a variável `DIAS_GUARDADOS` no arquivo do workflow.
+- **Frequência:** para mudar, edite a linha `cron` em `.github/workflows/coletar.yml`. Por exemplo, `"17 */3 * * *"` roda a cada 3 horas.
+- **Contas sem acesso:** quem criar uma conta por fora não vê nada. Só enxerga dados quem recebeu acesso de você.

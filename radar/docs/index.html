@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Radar Coletor</title>
+<style>
+  :root{--fundo:#f4f5f7;--cartao:#fff;--texto:#1d2330;--suave:#667085;--linha:#e4e7ec;--marca:#0b5cab;--marca2:#094a8a;--ok:#12805c;--erro:#c4320a;--aviso:#b54708}
+  *{box-sizing:border-box}
+  body{margin:0;font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--fundo);color:var(--texto)}
+  [hidden]{display:none!important}
+  button,input,select,textarea{font:inherit}
+  .btn{border:1px solid var(--linha);background:#fff;border-radius:8px;padding:8px 14px;cursor:pointer;color:var(--texto)}
+  .btn:hover{border-color:#cfd4dc}
+  .btn.prim{background:var(--marca);border-color:var(--marca);color:#fff}
+  .btn.prim:hover{background:var(--marca2)}
+  .btn.perigo{color:var(--erro)}
+  .btn.peq{padding:4px 10px;font-size:13px}
+  input,select,textarea{padding:8px 10px;border:1px solid var(--linha);border-radius:8px;background:#fff;width:100%}
+  label{display:block;font-size:13px;color:var(--suave);margin:10px 0 4px}
+  /* login */
+  #tela-login{min-height:100vh;display:grid;place-items:center;padding:20px}
+  .caixa{background:#fff;border:1px solid var(--linha);border-radius:14px;padding:28px;width:100%;max-width:380px}
+  .caixa h1{margin:0 0 4px;font-size:22px;color:var(--marca)}
+  .caixa p{margin:0 0 10px;color:var(--suave);font-size:14px}
+  .caixa .btn{width:100%;margin-top:16px}
+  .link{background:none;border:0;color:var(--marca);cursor:pointer;padding:0;margin-top:12px;font-size:13px}
+  .msg{margin-top:12px;font-size:13px;padding:8px 10px;border-radius:8px;background:#fef3f2;color:var(--erro)}
+  .msg.ok{background:#ecfdf3;color:var(--ok)}
+  /* app */
+  header{background:var(--marca);color:#fff;padding:14px 20px 0}
+  .topo{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+  header h1{margin:0;font-size:19px}
+  .usuario{font-size:13px;opacity:.9;display:flex;gap:10px;align-items:center}
+  .usuario button{background:rgba(255,255,255,.15);border:0;color:#fff;border-radius:6px;padding:5px 10px;cursor:pointer}
+  .abas{display:flex;gap:2px;margin-top:12px;overflow-x:auto}
+  .abas button{background:transparent;border:0;color:#fff;opacity:.75;padding:10px 14px;font-weight:600;cursor:pointer;border-radius:8px 8px 0 0;white-space:nowrap}
+  .abas button.ativa{background:var(--fundo);color:var(--marca);opacity:1}
+  main{max-width:1150px;margin:0 auto;padding:16px}
+  .barra{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;align-items:center}
+  .barra input[type=search]{flex:1;min-width:200px;width:auto}
+  .barra select{width:auto}
+  .barra .dir{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}
+  .chk{display:flex;gap:6px;align-items:center;font-size:13px;color:var(--suave);margin:0}
+  .chk input{width:auto}
+  .resumo{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px}
+  .resumo div{background:#fff;border:1px solid var(--linha);border-radius:10px;padding:10px 12px}
+  .resumo b{display:block;font-size:22px}.resumo span{color:var(--suave);font-size:12px}
+  .item{background:#fff;border:1px solid var(--linha);border-radius:10px;padding:12px 14px;margin-bottom:8px}
+  .item a.titulo{color:var(--texto);font-weight:600;text-decoration:none}
+  .item a.titulo:hover{color:var(--marca);text-decoration:underline}
+  .item .meta{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;font-size:12px;color:var(--suave);align-items:center}
+  .item p{margin:6px 0 0;color:#475467;font-size:13px}
+  .etq{padding:2px 8px;border-radius:999px;background:#eef4ff;color:#2b4fae;font-weight:600;font-size:12px;display:inline-block}
+  .etq.cinza{background:#f2f4f7;color:#344054}.etq.novo{background:#fff4e5;color:var(--aviso)}
+  .etq.ok{background:#ecfdf3;color:var(--ok)}.etq.erro{background:#fef3f2;color:var(--erro)}.etq.aviso{background:#fffaeb;color:var(--aviso)}
+  .tabela{overflow-x:auto;background:#fff;border:1px solid var(--linha);border-radius:10px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{padding:9px 10px;border-bottom:1px solid var(--linha);text-align:left;vertical-align:top}
+  th{background:#f9fafb;color:var(--suave);font-weight:600;white-space:nowrap}
+  tr:last-child td{border-bottom:0}
+  td a{color:var(--marca);word-break:break-all}
+  td .acoes{display:flex;gap:6px;flex-wrap:wrap}
+  .sub{color:var(--suave);font-size:12px;margin-top:2px}
+  .vazio{text-align:center;color:var(--suave);padding:40px 10px}
+  .centro{display:block;margin:12px auto}
+  dialog{border:0;border-radius:14px;padding:0;width:min(560px,94vw);box-shadow:0 20px 60px rgba(0,0,0,.25)}
+  dialog::backdrop{background:rgba(16,24,40,.45)}
+  dialog form{padding:22px}
+  dialog h2{margin:0 0 6px;font-size:18px}
+  .grade{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
+  .grade .inteiro{grid-column:1/-1}
+  .rodape{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
+  .dica{font-size:12px;color:var(--suave);margin-top:4px}
+  #aviso{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#1d2330;color:#fff;padding:10px 16px;border-radius:8px;font-size:14px;z-index:99;max-width:92vw}
+  @media (max-width:640px){.grade{grid-template-columns:1fr}.cel-esconde{display:none}.barra select{flex:1 1 45%}}
+</style>
+</head>
+<body>
+
+<!-- LOGIN -->
+<section id="tela-login" hidden>
+  <form class="caixa" id="form-login">
+    <h1 class="nome-sistema">Radar Coletor</h1>
+    <p>Entre com o e-mail e a senha que você recebeu.</p>
+    <label for="l-email">E-mail</label><input id="l-email" type="email" autocomplete="username" required>
+    <div id="bloco-senha"><label for="l-senha">Senha</label><input id="l-senha" type="password" autocomplete="current-password"></div>
+    <button class="btn prim" id="b-entrar">Entrar</button>
+    <button type="button" class="link" id="b-esqueci">Esqueci minha senha</button>
+    <div id="l-msg" class="msg" hidden></div>
+  </form>
+</section>
+
+<!-- NOVA SENHA (link do e-mail) -->
+<section id="tela-nova-senha" hidden style="min-height:100vh;display:grid;place-items:center;padding:20px">
+  <form class="caixa" id="form-nova-senha">
+    <h1>Criar nova senha</h1>
+    <label>Nova senha (mínimo 8 caracteres)</label><input id="ns-senha" type="password" minlength="8" required autocomplete="new-password">
+    <button class="btn prim">Salvar senha</button>
+    <div id="ns-msg" class="msg" hidden></div>
+  </form>
+</section>
+
+<!-- SEM ACESSO -->
+<section id="tela-sem-acesso" hidden style="min-height:100vh;display:grid;place-items:center;padding:20px">
+  <div class="caixa">
+    <h1>Acesso indisponível</h1>
+    <p id="sa-texto">Seu acesso expirou ou foi bloqueado. Fale com o administrador para renovar.</p>
+    <button class="btn" onclick="sair()">Sair</button>
+  </div>
+</section>
+
+<!-- APLICATIVO -->
+<section id="tela-app" hidden>
+  <header>
+    <div class="topo">
+      <h1 class="nome-sistema">Radar Coletor</h1>
+      <div class="usuario"><span id="u-nome"></span><button onclick="sair()">Sair</button></div>
+    </div>
+    <nav class="abas" id="abas">
+      <button data-aba="novidades" class="ativa">Novidades</button>
+      <button data-aba="fontes">Fontes</button>
+      <button data-aba="bases" data-admin>Bases</button>
+      <button data-aba="usuarios" data-admin>Usuários</button>
+    </nav>
+  </header>
+  <main>
+    <!-- NOVIDADES -->
+    <section id="aba-novidades">
+      <div class="resumo" id="n-resumo"></div>
+      <div class="barra">
+        <input type="search" id="n-busca" placeholder="Buscar no título (ex.: barbeiro, aprendiz, edital)">
+        <select id="n-base"><option value="">Todas as bases</option></select>
+        <select id="n-uf"><option value="">Todos os estados</option></select>
+        <select id="n-cat"><option value="">Todas as categorias</option></select>
+        <select id="n-periodo"><option value="1">Últimas 24h</option><option value="7" selected>Últimos 7 dias</option><option value="30">Últimos 30 dias</option><option value="0">Tudo</option></select>
+        <label class="chk"><input type="checkbox" id="n-base-inicial"> Incluir itens da 1ª leitura</label>
+      </div>
+      <div id="n-lista"></div>
+      <button class="btn centro" id="n-mais" hidden>Mostrar mais</button>
+    </section>
+
+    <!-- FONTES -->
+    <section id="aba-fontes" hidden>
+      <div class="barra">
+        <input type="search" id="f-busca" placeholder="Filtrar fontes">
+        <select id="f-base"><option value="">Todas as bases</option></select>
+        <select id="f-sit"><option value="">Todas as situações</option><option value="ok">Funcionando</option><option value="erro">Com erro</option><option value="nunca">Ainda não lidas</option><option value="pausada">Pausadas</option></select>
+        <div class="dir" data-gestor>
+          <button class="btn" id="f-pacote" data-admin>+ Pacote SENAC (28 unidades)</button>
+          <button class="btn prim" id="f-nova">+ Nova fonte</button>
+        </div>
+      </div>
+      <div class="tabela"><table>
+        <thead><tr><th>Fonte</th><th>Base</th><th>UF</th><th>Situação</th><th class="cel-esconde">Itens</th><th class="cel-esconde">Última leitura</th><th data-gestor></th></tr></thead>
+        <tbody id="f-tabela"></tbody>
+      </table></div>
+      <p class="dica">O robô lê todas as fontes ativas de hora em hora. Fonte nova ou editada é lida na próxima passagem.</p>
+    </section>
+
+    <!-- BASES -->
+    <section id="aba-bases" hidden>
+      <div class="barra"><div class="dir"><button class="btn prim" id="b-nova">+ Nova base</button></div></div>
+      <div class="tabela"><table>
+        <thead><tr><th>Base</th><th>Situação</th><th>Fontes</th><th>Usuários</th><th></th></tr></thead>
+        <tbody id="b-tabela"></tbody>
+      </table></div>
+      <p class="dica">Cada base é um cliente ou instituição (SENAC, Fecomércio, CDL...). Quem tem acesso a uma base não vê as outras.</p>
+    </section>
+
+    <!-- USUÁRIOS -->
+    <section id="aba-usuarios" hidden>
+      <div class="barra">
+        <input type="search" id="u-busca" placeholder="Buscar por nome ou e-mail">
+        <select id="u-base"><option value="">Todas as bases</option></select>
+        <div class="dir"><button class="btn prim" id="u-novo">+ Novo acesso</button></div>
+      </div>
+      <div class="tabela"><table>
+        <thead><tr><th>Pessoa</th><th>Base</th><th>Situação</th><th class="cel-esconde">Estados</th><th class="cel-esconde">Papel</th><th></th></tr></thead>
+        <tbody id="u-tabela"></tbody>
+      </table></div>
+      <p class="dica">Bloquear ou vencer o prazo corta o acesso na hora. Validade em branco = sem prazo.</p>
+    </section>
+  </main>
+</section>
+
+<!-- DIÁLOGOS -->
+<dialog id="d-fonte"><form method="dialog" id="form-fonte">
+  <h2 id="df-titulo">Nova fonte</h2>
+  <div class="grade">
+    <div class="inteiro"><label>Base</label><select id="df-base" required></select></div>
+    <div class="inteiro"><label>Nome</label><input id="df-nome" required placeholder="Ex.: SENAC Sergipe – Notícias"></div>
+    <div class="inteiro"><label>Endereço da página</label><input id="df-url" type="url" required placeholder="https://..."></div>
+    <div><label>Estado (UF)</label><select id="df-uf" required></select></div>
+    <div><label>Leitura</label><select id="df-tipo"><option value="auto">Automática (RSS se houver)</option><option value="rss">Endereço é um RSS</option><option value="html">Só links da página</option></select></div>
+    <div class="inteiro"><label>Palavras-chave (opcional, separadas por vírgula)</label><input id="df-palavras" placeholder="curso, vaga, edital"><div class="dica">Se preencher, só guarda itens que tenham alguma dessas palavras.</div></div>
+    <div class="inteiro"><label>Observações</label><input id="df-obs"></div>
+    <div class="inteiro"><label class="chk"><input type="checkbox" id="df-ativa" checked> Fonte ativa (o robô lê)</label></div>
+  </div>
+  <div class="rodape"><button class="btn" value="cancelar" formnovalidate>Cancelar</button><button class="btn prim" value="salvar">Salvar</button></div>
+</form></dialog>
+
+<dialog id="d-base"><form method="dialog" id="form-base">
+  <h2 id="db-titulo">Nova base</h2>
+  <label>Nome</label><input id="db-nome" required placeholder="Ex.: Fecomércio Sergipe">
+  <label>Descrição (opcional)</label><input id="db-desc">
+  <label class="chk" style="margin-top:12px"><input type="checkbox" id="db-ativa" checked> Base ativa</label>
+  <div class="dica">Base desativada: o robô para de ler as fontes dela e ninguém (exceto você) a vê.</div>
+  <div class="rodape"><button class="btn" value="cancelar" formnovalidate>Cancelar</button><button class="btn prim" value="salvar">Salvar</button></div>
+</form></dialog>
+
+<dialog id="d-usuario"><form method="dialog" id="form-usuario">
+  <h2 id="du-titulo">Novo acesso</h2>
+  <div class="grade">
+    <div class="inteiro" data-novo><label>Nome</label><input id="du-nome" placeholder="Nome da pessoa ou empresa"></div>
+    <div class="inteiro" data-novo><label>E-mail</label><input id="du-email" type="email"></div>
+    <div class="inteiro" data-novo><label>Senha inicial (mínimo 8)</label><input id="du-senha" type="text" minlength="8" autocomplete="off"><div class="dica">Se o e-mail já tiver conta, a senha atual dele é mantida e ele só ganha acesso a esta base.</div></div>
+    <div class="inteiro"><label>Base</label><select id="du-base" required></select></div>
+    <div><label>Válido até</label><input id="du-validade" type="date"><div class="dica">Em branco = sem prazo</div></div>
+    <div><label>Papel</label><select id="du-papel"><option value="leitor">Leitor (só vê)</option><option value="gestor">Gestor (vê e edita fontes da base)</option></select></div>
+    <div class="inteiro"><label>Estados liberados (opcional)</label><input id="du-ufs" placeholder="Ex.: SE, BA — em branco = todos"></div>
+    <div class="inteiro"><label class="chk"><input type="checkbox" id="du-bloq"> Bloqueado</label></div>
+  </div>
+  <div class="rodape"><button class="btn" value="cancelar" formnovalidate>Cancelar</button><button class="btn prim" value="salvar">Salvar</button></div>
+</form></dialog>
+
+<div id="aviso" hidden></div>
+
+<script src="config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
