@@ -80,6 +80,18 @@ A seção fica com **ERRO** e a mensagem "o site bloqueou o acesso", e a coleta 
 
 **Não repetir:** dentro da mesma seção, vale a chave única `(fonte_id, chave)`. Entre seções da mesma base, vale o `hash_url`: um link já guardado por outra seção é contado como "repetido" e não é gravado de novo.
 
+**Resumos das novidades (grátis, sem IA):** depois de gravar, o robô abre a página de cada **novidade** e guarda um resumo:
+- nas páginas, a descrição que o próprio site publica (meta description ou Open Graph) ou, se ela não existir ou for genérica, os primeiros parágrafos do texto, fora de menus e rodapé;
+- nos PDFs, o começo do texto do documento.
+
+Ele aproveita também a data de publicação da matéria, se faltar. Regras:
+- só novidades, nunca a base inicial;
+- só quando o resumo que veio da lista é curto (menos de 80 letras);
+- no máximo 80 por execução (variável `MAX_RESUMOS`);
+- uma única tentativa por página, respeitando o robots.txt e a regra de bloqueio: se a página bloquear, o item fica só com o título.
+
+Se a fase de resumos falhar, ela é pulada e a coleta e o relatório seguem normalmente.
+
 **Primeira leitura:** quando uma seção é lida pela primeira vez, o que já existia vira `base_inicial`, para não inundar as novidades. As novidades de verdade começam na leitura seguinte.
 
 **Compatibilidade:** se o banco ainda não tiver a parte 3, o robô detecta isso e trabalha no modo antigo.

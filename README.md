@@ -7,6 +7,7 @@ Plataforma online, com o seu domínio, que vigia sites de instituições e porta
 - **Bases separadas:** cada cliente vê só a própria base. A separação é feita dentro do banco de dados, então não dá para burlar pela página.
 - **Instituições e seções editáveis pelo painel:** você cadastra, edita, pausa, exclui e **testa** cada seção, sem mexer em código. O botão **Descobrir seções** faz o robô visitar o site e sugerir as seções que encontrar.
 - **Robô que lê qualquer tipo de página:** sites comuns, RSS, páginas montadas por JavaScript (com navegador de verdade), paginação e PDFs. Ele pega título, descrição, data, categoria e link, e não repete o mesmo link entre seções.
+- **Resumo de cada novidade:** o robô abre a matéria nova e guarda um resumo (a descrição do próprio site ou os primeiros parágrafos; nos editais em PDF, o começo do documento), para você decidir se vale abrir.
 - **Relatórios por página:** cada pesquisa mostra o resultado de cada seção:
   - **OK:** encontrou e gravou;
   - **Vazia:** abriu, mas não achou nada;

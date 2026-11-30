@@ -487,3 +487,86 @@ def descobrir_secoes(html: str, url_base: str, ja_cadastradas: set[str], limite:
         if len(sugestoes) >= limite:
             break
     return sugestoes
+
+# ------------------------------------------------------------------ resumo de uma matéria
+
+class _LeitorMateria(HTMLParser):
+    """Pega a descrição que o site publica (meta description / Open Graph) e os
+    primeiros parágrafos do texto, fora de menus, cabeçalho e rodapé."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.meta: dict[str, str] = {}
+        self.paragrafos: list[str] = []
+        self._pilha: list[bool] = []
+        self._p: list[str] | None = None
+
+    def handle_starttag(self, tag, attrs):
+        a = {k: (v or "") for k, v in attrs}
+        if tag == "meta":
+            chave = (a.get("property") or a.get("name") or a.get("itemprop") or "").lower()
+            if chave in ("description", "og:description", "twitter:description",
+                         "article:published_time", "datepublished", "date", "og:updated_time"):
+                self.meta.setdefault(chave, a.get("content", ""))
+            return
+        if tag in TAGS_VAZIAS:
+            return
+        classes = f"{a.get('class', '')} {a.get('id', '')}"
+        self._pilha.append(tag in SEMPRE_IGNORADAS or tag in AREAS_IGNORADAS or CLASSES_MENU.search(classes))
+        if tag == "p" and not any(self._pilha[:-1]) and not self._pilha[-1]:
+            self._p = []
+
+    def handle_endtag(self, tag):
+        if tag in TAGS_VAZIAS:
+            return
+        if tag == "p" and self._p is not None:
+            texto = limpar(" ".join(self._p))
+            if len(texto) >= 60:
+                self.paragrafos.append(texto)
+            self._p = None
+        if self._pilha:
+            self._pilha.pop()
+
+    def handle_data(self, data):
+        if self._p is not None:
+            self._p.append(data)
+
+
+GENERICOS_DESCRICAO = re.compile(r"^(site oficial|portal|bem-vindo|seja bem-vindo|p[aá]gina inicial)", re.I)
+
+
+def resumo_da_pagina(html: str, titulo: str = "", limite: int = 420) -> dict:
+    """Resumo de uma matéria: a descrição que o próprio site publica ou, se não
+    houver (ou for genérica), os primeiros parágrafos do texto."""
+    leitor = _LeitorMateria()
+    try:
+        leitor.feed(html)
+        leitor.close()
+    except Exception:  # noqa: BLE001
+        pass
+    descricao = ""
+    for chave in ("og:description", "description", "twitter:description"):
+        d = limpar(leitor.meta.get(chave, ""))
+        if len(d) >= 60 and not GENERICOS_DESCRICAO.match(d) and d.lower() != limpar(titulo).lower():
+            descricao = d
+            break
+    if not descricao and leitor.paragrafos:
+        partes, total = [], 0
+        for p in leitor.paragrafos[:4]:
+            if limpar(titulo) and p.lower().startswith(limpar(titulo).lower()):
+                continue
+            partes.append(p)
+            total += len(p)
+            if total >= limite:
+                break
+        descricao = " ".join(partes)
+    if len(descricao) > limite:
+        corte = descricao[:limite].rsplit(" ", 1)[0]
+        descricao = corte.rstrip(" ,;:-–") + "…"
+    data = None
+    for chave in ("article:published_time", "datepublished", "date"):
+        if leitor.meta.get(chave):
+            data = normalizar_data(leitor.meta[chave])
+            if data:
+                break
+    return {"resumo": descricao, "publicado": data}

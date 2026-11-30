@@ -45,6 +45,8 @@ SUPABASE_CHAVE = os.environ.get("SUPABASE_SERVICE_KEY", "")
 DIAS_GUARDADOS = int(os.environ.get("DIAS_GUARDADOS", "365"))
 DIAS_RELATORIOS = int(os.environ.get("DIAS_RELATORIOS", "120"))
 TRABALHOS_SIMULTANEOS = 8
+MAX_RESUMOS_POR_EXECUCAO = int(os.environ.get("MAX_RESUMOS", "80"))   # matérias novas abertas para resumir
+RESUMO_BOM = 80                                                       # resumo com isto ou mais já serve
 LIMITE_PAGINAS = 10
 UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
@@ -330,8 +332,9 @@ def finalizar(fonte: dict, r: dict):
 
 # ============================================================== gravação
 
-def gravar_secao(fonte: dict, r: dict, momento: str, novo: bool, vistos_base: dict) -> tuple[int, int, int]:
-    """Grava os itens novos. Retorna (gravados, repetidos_em_outras_secoes, novos_que_contam)."""
+def gravar_secao(fonte: dict, r: dict, momento: str, novo: bool, vistos_base: dict) -> tuple[int, int, int, list]:
+    """Grava os itens novos. Retorna (gravados, repetidos_em_outras_secoes, novos_que_contam,
+    novidades_gravadas) — as novidades vão depois para a fase de resumos."""
     primeira = fonte.get("primeira_coleta") is None
     categoria_padrao = fonte.get("categoria_padrao")
     linhas, chaves = [], set()
@@ -366,14 +369,67 @@ def gravar_secao(fonte: dict, r: dict, momento: str, novo: bool, vistos_base: di
         linhas = [l for l in linhas if l["hash_url"] not in ja]
         repetidos = antes - len(linhas)
 
-    gravados = 0
+    gravados, novidades = 0, []
+    por_chave = {l["chave"]: l for l in linhas}
     for i in range(0, len(linhas), 200):
-        inseridos = banco("POST", "itens?on_conflict=fonte_id,chave&select=id", linhas[i:i + 200],
-                          prefer="resolution=ignore-duplicates,return=representation")
-        gravados += len(inseridos or [])
+        inseridos = banco("POST", "itens?on_conflict=fonte_id,chave&select=id,chave", linhas[i:i + 200],
+                          prefer="resolution=ignore-duplicates,return=representation") or []
+        gravados += len(inseridos)
+        for ins in inseridos:          # junta o id gravado com os dados da linha
+            linha = por_chave.get(ins.get("chave"))
+            if linha and ins.get("id") is not None:
+                novidades.append({"id": ins["id"], "url": linha["url"], "titulo": linha["titulo"],
+                                  "resumo": linha.get("resumo"), "publicado_em": linha.get("publicado_em")})
     if novo:
         vistos_base.setdefault(fonte["base_id"], set()).update(l["hash_url"] for l in linhas)
-    return gravados, repetidos, (0 if primeira else gravados)
+    return gravados, repetidos, (0 if primeira else gravados), ([] if primeira else novidades)
+
+# ============================================================== resumos das novidades
+
+def resumir_item(item: dict) -> dict | None:
+    """Abre a página da novidade e tira um resumo. Respeita robots.txt e NÃO
+    insiste se o site bloquear: o item fica só com o título."""
+    url = item.get("url")
+    if not url:
+        return None
+    try:
+        if not L.permitido_por_robots(url):
+            return None
+        if urllib.parse.urlsplit(url).path.lower().endswith(".pdf"):
+            resp = L.baixar(url, limite=L.TAMANHO_MAX_PDF)
+            if not resp.bruto[:5].startswith(b"%PDF"):
+                return None
+            pdf = X.itens_do_pdf(resp.bruto, resp.url_final)[0]
+            texto = pdf.get("resumo") or ""
+            return {"resumo": (texto[:417].rsplit(" ", 1)[0] + "…") if len(texto) > 420 else texto, "publicado": pdf.get("publicado")}
+        resp = L.baixar(url)
+        if "html" not in resp.tipo and resp.tipo:
+            return None
+        return X.resumo_da_pagina(resp.texto, item.get("titulo", ""))
+    except Exception:  # noqa: BLE001  (bloqueio, erro, página fora do ar: fica sem resumo)
+        return None
+
+
+def fase_resumos(novidades: list[dict]) -> tuple[int, int]:
+    """Só as novidades (nunca a base inicial), com limite por execução."""
+    alvo = [n for n in novidades if len(n.get("resumo") or "") < RESUMO_BOM][:MAX_RESUMOS_POR_EXECUCAO]
+    if not alvo:
+        return 0, 0
+    with ThreadPoolExecutor(6) as pool:
+        resultados = list(pool.map(resumir_item, alvo))
+    feitos = 0
+    for item, res in zip(alvo, resultados):
+        if not res or len(res.get("resumo") or "") < 40:
+            continue
+        campos = {"resumo": res["resumo"]}
+        if res.get("publicado") and not item.get("publicado_em"):
+            campos["publicado_em"] = res["publicado"]
+        try:
+            banco("PATCH", f"itens?id=eq.{item['id']}", campos, prefer="return=minimal")
+            feitos += 1
+        except Exception as e:  # noqa: BLE001
+            print("Aviso: não consegui gravar o resumo:", e)
+    return feitos, len(alvo)
 
 # ============================================================== descoberta de seções
 
@@ -495,6 +551,7 @@ def main() -> int:
     por_base: dict = {}
     vistos_base: dict = {}
     relatorio = []
+    para_resumir: list[dict] = []
     tabela = ["| Instituição | Seção | Situação | Páginas | Encontrados | Novidades | Repetidos | Observação |",
               "|---|---|---|---|---|---|---|---|"]
     rotulo = {"ok": "✅ OK", "vazia": "⚠️ Vazia", "parcial": "🟠 Parcial", "erro": "❌ Erro"}
@@ -505,7 +562,8 @@ def main() -> int:
         gravados = repetidos = novos = 0
         if r["situacao"] == "ok":
             try:
-                gravados, repetidos, novos = gravar_secao(fonte, r, momento, novo, vistos_base)
+                gravados, repetidos, novos, novidades = gravar_secao(fonte, r, momento, novo, vistos_base)
+                para_resumir += novidades
             except Exception as e:  # noqa: BLE001
                 r["situacao"] = "parcial" if gravados else "erro"
                 r["mensagem"] = f"falha ao gravar: {e}"
@@ -544,6 +602,14 @@ def main() -> int:
               f"pág={r['paginas']:<2} encontrados={len(r['itens']):<4} novos={novos:<4} repetidos={repetidos:<3} {mensagem or ''}")
         tabela.append(f"| {inst_nome} | {secao} | {rotulo[r['situacao']]} | {r['paginas']} | {len(r['itens'])} | {novos} | {repetidos} | {(mensagem or '').replace('|', '/')[:200]} |")
 
+    try:   # resumos são um extra: nunca podem atrapalhar a coleta nem o relatório
+        resumos, tentados = fase_resumos(para_resumir)
+    except Exception as e:  # noqa: BLE001
+        resumos, tentados = 0, 0
+        print("Aviso: a fase de resumos falhou e foi pulada:", e)
+    if tentados:
+        print(f"Resumos: {resumos} de {tentados} novidade(s) abertas para resumir.")
+
     if novo and reg.id and reg.ativo and relatorio:
         try:
             for i in range(0, len(relatorio), 200):
@@ -569,6 +635,8 @@ def main() -> int:
         partes.append(f"{totais['vazia']} vazia(s)")
     if falhas:
         partes.append(f"{falhas} com erro")
+    if resumos:
+        partes.append(f"{resumos} resumo(s) feito(s)")
     msg = "Nenhuma página pôde ser lida. Veja as mensagens na aba Fontes." if nada_funcionou else ", ".join(partes) + ". Detalhes no relatório."
     reg.terminar(lidas, falhas, total_novos, msg, status="erro" if nada_funcionou else "concluida")
     reg.atender_pendentes(por_base)

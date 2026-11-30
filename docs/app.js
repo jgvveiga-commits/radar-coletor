@@ -202,7 +202,7 @@ async function carregarNovidades(doZero) {
   }
   itens.forEach(i => $('n-lista').append(el('div', { className: 'item' },
     el('a', { className: 'titulo', href: i.url, target: '_blank', rel: 'noopener noreferrer', textContent: i.titulo }),
-    i.resumo ? el('p', { textContent: i.resumo.slice(0, 240) }) : null,
+    i.resumo ? el('p', { textContent: i.resumo.slice(0, 440) }) : null,
     el('div', { className: 'meta' },
       el('span', { className: 'etq cinza', textContent: i.uf }),
       el('span', { className: 'etq', textContent: i.categoria }),
